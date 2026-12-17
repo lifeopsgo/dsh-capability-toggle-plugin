@@ -13,10 +13,10 @@
  * disabled control never dispatches a user event, without which a test could call
  * `onChange` straight past the lock and pass while the field is unusable.
  *
- * React 18 exposes the dispatcher through a private internals object that React 19
- * removed. `available` reports whether the hook dispatcher was installed; the
- * sentinel test in ./panel-render.test.ts asserts it, so a React bump fails loudly
- * instead of skipping the render suite green.
+ * React 19 exposes the current hook dispatcher as `H` on its shared internals
+ * object. `available` reports whether the dispatcher seat exists; the sentinel
+ * test in ./panel-render.test.ts asserts it, so a React bump fails loudly instead
+ * of skipping the render suite green.
  *
  * @module dsh-capability-toggle-plugin/test/render-harness
  */
@@ -26,12 +26,15 @@ import { writeFileSync, mkdirSync } from 'node:fs'
 import React from 'react'
 
 const internals = (React as unknown as {
-  __SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED?: { ReactCurrentDispatcher?: { current: unknown } }
-}).__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED
+  __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?: { H?: unknown }
+}).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE
 
-const dispatcherSeat = internals?.ReactCurrentDispatcher
+export const hookDispatcherSeat: { current: unknown } | undefined = internals === undefined ? undefined : {
+  get current() { return internals.H },
+  set current(value: unknown) { internals.H = value },
+}
 
-export const available = dispatcherSeat !== undefined
+export const available = hookDispatcherSeat !== undefined
 
 interface Scope { slots: unknown[]; idx: number }
 export interface Element { readonly tag: string; readonly props: Record<string, unknown>; readonly path: string }
@@ -48,8 +51,8 @@ function scopeFor(path: string): Scope {
   return scope
 }
 
-if (dispatcherSeat !== undefined) {
-  dispatcherSeat.current = {
+if (hookDispatcherSeat !== undefined) {
+  hookDispatcherSeat.current = {
     useState(init: unknown) {
       const scope = current as Scope
       const at = scope.idx++

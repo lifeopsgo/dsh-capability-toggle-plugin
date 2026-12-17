@@ -40,7 +40,7 @@ export const name = 'dsh-capability-toggle-plugin'
  * lifecycle events drive tracking, and `webServer` carries the browser panel
  * channel.
  */
-export const inject = ['agents', 'configEditor', 'tools', 'skills', 'systemPrompt', 'webServer', 'connection']
+export const inject = ['agents', 'configEditor', 'tools', 'skills', 'systemPrompt', 'webServer']
 
 /**
  * Host plugin body. Every contribution is an effect, so plugin unload (or HMR

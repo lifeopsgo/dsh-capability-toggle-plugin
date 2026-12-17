@@ -43,7 +43,7 @@ async function openSearch(props: unknown) {
   return { mounted, opened, toggle, input }
 }
 
-test('the search input stays usable while the agent runs', { skip: !available && 'needs the React 18 dispatcher' }, async () => {
+test('the search input stays usable while the agent runs', { skip: !available && 'needs the React 19 dispatcher' }, async () => {
   // The running lock exists because a stance write cannot be applied mid-turn.
   // The search box is a local filter that never touches the wire, so locking it
   // only strands the user: the toggle stays clickable, the input appears, and
@@ -52,12 +52,12 @@ test('the search input stays usable while the agent runs', { skip: !available &&
   assert.notEqual(input.props.disabled, true, 'search input must not be disabled while running')
 })
 
-test('the search toggle is clickable while the agent runs', { skip: !available && 'needs the React 18 dispatcher' }, async () => {
+test('the search toggle is clickable while the agent runs', { skip: !available && 'needs the React 19 dispatcher' }, async () => {
   const { toggle } = await openSearch(panelProps(true))
   assert.notEqual(toggle.props.disabled, true)
 })
 
-test('typing in the search box while running actually filters the rows', { skip: !available && 'needs the React 18 dispatcher' }, async () => {
+test('typing in the search box while running actually filters the rows', { skip: !available && 'needs the React 19 dispatcher' }, async () => {
   const props = panelProps(true)
   const { opened, input } = await openSearch(props)
   assert.equal(opened.findAll('dshct-row').length, 2, 'both rows before filtering')
@@ -73,7 +73,7 @@ test('typing in the search box while running actually filters the rows', { skip:
   assert.deepEqual(names, ['alpha'])
 })
 
-test('the harness refuses user events on a disabled control', { skip: !available && 'needs the React 18 dispatcher' }, async () => {
+test('the harness refuses user events on a disabled control', { skip: !available && 'needs the React 19 dispatcher' }, async () => {
   // Pins the harness contract the filtering tests above depend on. Driving it
   // through the live input would be circular: the fix leaves that control
   // enabled, so a `disabled === true` branch here would never execute. Feeding a
@@ -90,7 +90,7 @@ test('the harness refuses user events on a disabled control', { skip: !available
   assert.equal(calls, 2, 'an enabled control dispatches both handlers')
 })
 
-test('the search input keeps filtering while the agent is idle', { skip: !available && 'needs the React 18 dispatcher' }, async () => {
+test('the search input keeps filtering while the agent is idle', { skip: !available && 'needs the React 19 dispatcher' }, async () => {
   const props = panelProps(false)
   const { input } = await openSearch(props)
   assert.notEqual(input.props.disabled, true)
@@ -99,7 +99,7 @@ test('the search input keeps filtering while the agent is idle', { skip: !availa
   assert.equal(typed.findAll('dshct-row').length, 1)
 })
 
-test('the running lock still holds on every control that writes a stance', { skip: !available && 'needs the React 18 dispatcher' }, async () => {
+test('the running lock still holds on every control that writes a stance', { skip: !available && 'needs the React 19 dispatcher' }, async () => {
   // Guard against over-correcting: un-locking the search box must not leak into
   // the switches, the clear badges, or the bulk menus, because those reach the
   // Host and the plugin contract applies stances only while the agent is idle.
@@ -121,7 +121,7 @@ test('the running lock still holds on every control that writes a stance', { ski
   for (const b of bulks) assert.equal(b.props.disabled, true, 'bulk menu must stay locked while running')
 })
 
-test('a projection refresh keeps the typed query and re-filters', { skip: !available && 'needs the React 18 dispatcher' }, async () => {
+test('a projection refresh keeps the typed query and re-filters', { skip: !available && 'needs the React 19 dispatcher' }, async () => {
   // index.tsx reloads the projection when `running` flips while the popup is
   // open, which is exactly when this bug bit. Panel carries no key, so the
   // refresh re-renders the same instance: the query must survive it rather than
@@ -138,7 +138,7 @@ test('a projection refresh keeps the typed query and re-filters', { skip: !avail
   assert.deepEqual(names, ['alpha'], 'the refreshed rows are filtered by the surviving query')
 })
 
-test('the same controls unlock when the agent is idle', { skip: !available && 'needs the React 18 dispatcher' }, async () => {
+test('the same controls unlock when the agent is idle', { skip: !available && 'needs the React 19 dispatcher' }, async () => {
   const props = panelProps(false)
   const { opened } = await openSearch(props)
   const switches = opened.findAll('dshct-lvsw-main')
@@ -148,12 +148,12 @@ test('the same controls unlock when the agent is idle', { skip: !available && 'n
 
 test('the render harness actually renders, so the tests above cannot skip silently', async () => {
   // Deliberately the one test with NO skip guard. Every other test here skips
-  // when the React 18 dispatcher is gone, which a React 19 bump would do — and a
-  // suite reporting 0 failed / 8 skipped reads as green while covering nothing.
-  // Failing here turns that silent coverage loss into a loud one.
+  // when the React dispatcher seat is gone, which the next React bump would do —
+  // and a suite reporting 0 failed / 8 skipped reads as green while covering
+  // nothing. Failing here turns that silent coverage loss into a loud one.
   assert.equal(available, true,
-    'the hook dispatcher this harness installs is missing: React dropped '
-    + '__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentDispatcher. '
+    'the hook dispatcher this harness installs is missing: React no longer '
+    + 'exposes __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H. '
     + 'Port test/render-harness.ts to the new React, or these render tests will '
     + 'skip and stop protecting the panel.')
 

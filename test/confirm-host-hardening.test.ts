@@ -218,14 +218,14 @@ class Response extends EventEmitter {
 }
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
-function httpHarness(connection: unknown = { requestRejection: () => undefined }) {
+type Route = { path: string; auth?: string; handler: Handler }
+function httpHarness() {
   const center = new ConfirmationCenter()
-  const routes = new Map<string, Handler>()
+  const routes = new Map<string, Route>()
   const writes: unknown[] = []
   const ctx = {
-    get: (name: string) => name === 'connection' ? connection : undefined,
-    webServer: { register: (route: { path: string; handler: Handler }) => {
-      routes.set(route.path, route.handler)
+    webServer: { register: (route: Route) => {
+      routes.set(route.path, route)
       return () => { routes.delete(route.path) }
     } },
     logger: { warn: () => {} },
@@ -240,7 +240,7 @@ function httpHarness(connection: unknown = { requestRejection: () => undefined }
     const res = new Response()
     const route = routes.get(`${ROUTE_PREFIX}${path.split('?')[0]}`)
     assert.ok(route, `missing route ${path}`)
-    await route(req, res as unknown as ServerResponse)
+    await route.handler(req, res as unknown as ServerResponse)
     return { req, res }
   }
   return { center, routes, writes, call, dispose }
@@ -316,30 +316,14 @@ for (const [path, method] of routes) {
     assert.deepEqual(h.writes, [])
     assert.equal(h.center.hasChannel('s1'), false)
   })
-  for (const rejection of [401, 403]) {
-    test(`${path} honors official Connection rejection ${rejection}`, async (t) => {
-      // Named WebServer routes bypass /api and static-fallback authentication.
-      const h = httpHarness({ requestRejection: () => rejection })
-      t.after(() => { h.dispose(); h.center.dispose() })
-      const { res } = await h.call(path, method, { 'content-type': 'application/json' },
-        { session: 's1', id: 'guard:readonly', ids: ['guard:readonly'], level: 'session', state: 'off', decision: 'allow' })
-      assert.equal(res.statusCode, rejection)
-      assert.deepEqual(h.writes, [])
-      assert.equal(h.center.hasChannel('s1'), false)
-      assert.ok(!res.chunks.join('').includes('projection'))
-    })
-  }
 }
 
-for (const connection of [null, {}, { requestRejection: () => false }, { requestRejection: () => Promise.resolve(undefined) }]) {
-  test('missing or incompatible authentication seam fails closed', async (t) => {
-    const h = httpHarness(connection)
-    t.after(() => { h.dispose(); h.center.dispose() })
-    const { res } = await h.call('/confirm/stream?session=s1')
-    assert.equal(res.statusCode, 503)
-    assert.equal(h.center.hasChannel('s1'), false)
-  })
-}
+test('every route opts into the host required-auth policy', (t) => {
+  const h = httpHarness()
+  t.after(() => { h.dispose(); h.center.dispose() })
+  assert.equal(h.routes.size, 5)
+  for (const [path, route] of h.routes) assert.equal(route.auth, 'required', path)
+})
 
 for (const headers of [
   { origin: 'https://evil.example' }, { origin: 'null' },

@@ -75,36 +75,39 @@ export function installHttp(
   registry: ControllerRegistry,
   center: ConfirmationCenter,
 ): () => void {
-  const auth = resolveAuth(ctx)
   const liveStreams = new Set<() => void>()
   const disposeState = ctx.webServer.register({
     kind: 'exact',
     path: `${ROUTE_PREFIX}/state`,
+    auth: 'required',
     handler: (req, res) => guard(ctx, res, () =>
-      handleMethod(req, res, 'GET', () => handleState(req, res, registry, auth))),
+      handleMethod(req, res, 'GET', () => handleState(req, res, registry))),
   })
   const disposeSet = ctx.webServer.register({
     kind: 'exact',
     path: `${ROUTE_PREFIX}/set`,
+    auth: 'required',
     handler: (req, res) => guard(ctx, res, () =>
-      handleMethod(req, res, 'POST', () => handleSet(req, res, store, registry, auth))),
+      handleMethod(req, res, 'POST', () => handleSet(req, res, store, registry))),
   })
   const disposeSetMany = ctx.webServer.register({
     kind: 'exact',
     path: `${ROUTE_PREFIX}/set-many`,
+    auth: 'required',
     handler: (req, res) => guard(ctx, res, async () =>
-      handleMethod(req, res, 'POST', () => handleSetMany(req, res, store, registry, auth))),
+      handleMethod(req, res, 'POST', () => handleSetMany(req, res, store, registry))),
   })
   const disposeConfirmStream = ctx.webServer.register({
     kind: 'exact',
     path: `${ROUTE_PREFIX}/confirm/stream`,
+    auth: 'required',
     handler: (req, res) => guard(ctx, res, async () => {
       await handleMethod(req, res, 'GET', async () => {
         // The stream reports its own teardown instead of this route adding a
         // listener, so the connection's listener count stays exactly what the
         // stream owns.
         let teardown: (() => void) | undefined
-        teardown = handleConfirmStream(req, res, center, auth, () => {
+        teardown = handleConfirmStream(req, res, center, () => {
           if (teardown !== undefined) liveStreams.delete(teardown)
         })
         if (teardown !== undefined) liveStreams.add(teardown)
@@ -114,8 +117,9 @@ export function installHttp(
   const disposeConfirmRespond = ctx.webServer.register({
     kind: 'exact',
     path: `${ROUTE_PREFIX}/confirm/respond`,
+    auth: 'required',
     handler: (req, res) => guard(ctx, res, async () => {
-      await handleMethod(req, res, 'POST', async () => { await handleConfirmRespond(req, res, center, auth) })
+      await handleMethod(req, res, 'POST', async () => { await handleConfirmRespond(req, res, center) })
     }),
   })
   return () => {
@@ -128,48 +132,6 @@ export function installHttp(
     disposeState()
   }
 }
-
-/**
- * Resolve the official Connection authentication seam. Named WebServer routes
- * bypass the `/api` RPC channel and the static-fallback authentication, so the
- * plugin MUST apply `connection.requestRejection(req)` itself.
- *
- * Resolved PER REQUEST, never captured at install time: a one-shot capture at
- * `installHttp` returned `() => 503` on a real restart (the service was not yet
- * resolvable), which failed EVERY route closed — the panel then reported "no
- * running agent" and showed no switches at all. `connection` is also declared in
- * the plugin's `inject`, so the framework does not call `apply` before the
- * service exists; the lazy read is the second half of the guarantee. If the seam
- * is genuinely absent the request still fails closed, but as a per-request 503
- * rather than a route that can never recover.
- */
-export function resolveAuthForTest(ctx: Context): RequestRejection {
-  return resolveAuth(ctx)
-}
-
-function resolveAuth(ctx: Context): RequestRejection {
-  return (req) => {
-    try {
-      const connection = ctx.get('connection') as
-        | { requestRejection?: (req: IncomingMessage) => unknown }
-        | undefined
-      const reject = connection?.requestRejection
-      if (connection === undefined || typeof reject !== 'function') return 503
-      // Call through the service object, never a detached reference: the
-      // cordis traceable proxy only substitutes the real receiver when the
-      // proxy itself is passed as `this`, so an unbound call throws inside the
-      // service and would turn every request into a 503.
-      const result = reject.call(connection, req)
-      if (result === undefined) return undefined
-      if (typeof result === 'number') return result
-      return 503
-    } catch {
-      return 503
-    }
-  }
-}
-
-type RequestRejection = (req: IncomingMessage) => number | undefined
 
 /**
  * Run a handler and never let it throw to the web server's fallback (which
@@ -214,13 +176,7 @@ async function handleState(
   req: IncomingMessage,
   res: ServerResponse,
   registry: ControllerRegistry,
-  auth: RequestRejection,
 ): Promise<void> {
-  const rejection = auth(req)
-  if (rejection !== undefined) {
-    sendJson(res, rejection, { error: 'unauthorized' })
-    return
-  }
   const url = new URL(req.url ?? '', 'http://localhost')
   const session = url.searchParams.get('session')
   if (session === null || session === '') {
@@ -253,13 +209,7 @@ async function handleSet(
   res: ServerResponse,
   store: OverrideStore,
   registry: ControllerRegistry,
-  auth: RequestRejection,
 ): Promise<void> {
-  const rejection = auth(req)
-  if (rejection !== undefined) {
-    sendJson(res, rejection, { error: 'unauthorized' })
-    return
-  }
   if (!isJsonContentType(req)) {
     sendJson(res, 415, { error: 'content-type must be application/json' })
     return
@@ -286,13 +236,7 @@ async function handleSetMany(
   res: ServerResponse,
   store: OverrideStore,
   registry: ControllerRegistry,
-  auth: RequestRejection,
 ): Promise<void> {
-  const rejection = auth(req)
-  if (rejection !== undefined) {
-    sendJson(res, rejection, { error: 'unauthorized' })
-    return
-  }
   if (!isJsonContentType(req)) {
     sendJson(res, 415, { error: 'content-type must be application/json' })
     return
@@ -322,14 +266,8 @@ function handleConfirmStream(
   req: IncomingMessage,
   res: ServerResponse,
   center: ConfirmationCenter,
-  auth: RequestRejection,
   onTeardown?: () => void,
 ): (() => void) | undefined {
-  const rejection = auth(req)
-  if (rejection !== undefined) {
-    sendJson(res, rejection, { error: 'unauthorized' })
-    return undefined
-  }
   if (!isSameOrigin(req)) {
     sendJson(res, 403, { error: 'cross-origin SSE is not allowed' })
     return undefined
@@ -392,13 +330,7 @@ async function handleConfirmRespond(
   req: IncomingMessage,
   res: ServerResponse,
   center: ConfirmationCenter,
-  auth: RequestRejection,
 ): Promise<void> {
-  const rejection = auth(req)
-  if (rejection !== undefined) {
-    sendJson(res, rejection, { error: 'unauthorized' })
-    return
-  }
   if (!isJsonContentType(req)) {
     sendJson(res, 415, { error: 'content-type must be application/json' })
     return

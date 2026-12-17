@@ -6,7 +6,7 @@ Thanks for helping improve `dsh-capability-toggle-plugin`.
 
 Requirements:
 
-- Node.js ^22.19.0 or ≥ 24.0.0 (same as DSH 0.2.0-rc.1)
+- Node.js ^24.22.3 or ≥ 26.13.1 (same as DSH 0.3.0-rc.3)
 - pnpm 11
 
 ```bash

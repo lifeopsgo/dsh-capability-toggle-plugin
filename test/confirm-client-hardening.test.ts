@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import React from 'react'
 import { Rolldown } from 'tsdown'
 import { respondConfirm, subscribeConfirm } from '../src/client/api.ts'
-import { renderConfirmationCard, userClick } from './render-harness.ts'
+import { hookDispatcherSeat, renderConfirmationCard, userClick } from './render-harness.ts'
 
 const pending = (id = 'one', extra = {}) => ({
   id, guardId: 'guard:dangerous-shell', guardAction: 'ask',
@@ -49,7 +49,7 @@ test('subscription normalizes valid wire events into a discriminated union', () 
   const seen: unknown[] = []
   const stop = subscribeConfirm('a/b ?x', frame => seen.push(frame))
   try {
-    assert.equal(stream().url, '/api/plugin/capability-toggle/confirm/stream?session=a%2Fb%20%3Fx')
+    assert.equal(stream().url, './api/plugin/capability-toggle/confirm/stream?session=a%2Fb%20%3Fx')
     stream().emit(pending())
     stream().emit({ id: 'one', resolved: true })
     stream().emit({ snapshot: [pending('two')] })
@@ -80,7 +80,7 @@ test('response API distinguishes accepted, stale, HTTP failure and lost connecti
   const bodies: unknown[] = []
   for (const [status, expected] of [[200, 'accepted'], [410, 'gone'], [403, 'retry'], [500, 'retry']] as const) {
     globalThis.fetch = async (url, init) => {
-      assert.equal(url, '/api/plugin/capability-toggle/confirm/respond')
+      assert.equal(url, './api/plugin/capability-toggle/confirm/respond')
       bodies.push(JSON.parse(String(init?.body)))
       return new Response('', { status })
     }
@@ -105,7 +105,7 @@ function nodes(tree: unknown): Node[] {
 // This narrow dispatcher runs the registered control's real effects, including
 // cleanup and dependency changes. Child cards remain real React elements; their
 // leaf DOM contracts are tested using the existing shared render harness below.
-const seat = (React as any).__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentDispatcher
+const seat = hookDispatcherSeat!
 let component: (props: unknown) => unknown
 let triggerService: unknown
 before(async () => {

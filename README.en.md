@@ -5,7 +5,7 @@
 **Control agent capabilities from the DSH WebUI — with real runtime enforcement.**
 
 [![platform](https://img.shields.io/badge/platform-DSH%20WebUI-2b7cd3?style=flat-square)](#quick-start)
-![tests](https://img.shields.io/badge/tests-426%20passing-3fb950?style=flat-square)
+![tests](https://img.shields.io/badge/tests-434%20passing-3fb950?style=flat-square)
 [![release](https://img.shields.io/github/v/release/lifeopsgo/dsh-capability-toggle-plugin?style=flat-square)](https://github.com/lifeopsgo/dsh-capability-toggle-plugin/releases)
 [![license](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 
@@ -19,45 +19,40 @@
 
 ## What it is
 
-A **DeepSeek Harness (DSH) WebUI** plugin for controlling **skills, MCP servers, tools, prompt injections, approval escalation, and safety guards** at session, project, or global scope. Depending on the family, disabling removes, suppresses, rejects, or intercepts the capability on the agent's next step.
+A **DeepSeek Harness (DSH) WebUI** plugin for controlling **skills, MCP servers, tools, prompt injections, approval escalation, and safety guards** at session, project, or global scope. Depending on the family, disabling removes or suppresses the capability on the agent's next step or rejects its calls at execution time.
 
 ## Compatible DSH versions
 
-This plugin targets the **DSH 0.2 generation**, declared as one range:
+This plugin targets the **DSH 0.3 generation**, declared as one range:
 
 ```
->=0.2.0-0 <0.3.0-0
+>=0.3.0-0 <0.4.0-0
 ```
 
-That means "any 0.2 release, prereleases included". Every DSH version on npm is a
-prerelease, so enumerating exact release candidates meant the plugin was declared
-incompatible and skipped at startup whenever the host shipped a new one. Since
-v2.4.0 a single generation-scoped range covers the whole 0.2 line.
+That means "any 0.3 release, prereleases included". Every DSH version on npm is a prerelease, so enumerating exact release candidates meant the plugin was declared incompatible and skipped at startup whenever the host shipped a new one. A single generation-scoped range now covers the whole 0.3 line.
 
-The upper bound is `<0.3.0-0` on purpose. The compatibility gate evaluates semver
-with `includePrerelease: true`, where `0.3.0-rc.1` sorts *below* `0.3.0`; writing
-`<0.3.0` would let the next generation through, and 0.3 carries breaking changes.
+The upper bound is `<0.4.0-0` on purpose. The compatibility gate evaluates semver with `includePrerelease: true`, where `0.4.0-rc.1` sorts *below* `0.4.0`; writing `<0.4.0` would let the next generation through, and 0.4 carries breaking changes.
 
 | DSH version | How it was checked |
 | --- | --- |
-| 0.2.0-rc.1 | Full suite green under those dependencies at v2.0.1 (380 tests) |
-| 0.2.1-rc.2 | The same gates at v2.1.0, plus browser verification |
-| 0.2.1-rc.5 | Typecheck, 412 tests and production build at v2.3.0 |
-| 0.2.2-rc.3 | Typecheck, 412 tests and production build at v2.4.0, plus confirmation that the host config entry and the client slot occupant are live in that runtime |
+| 0.3.0-rc.3 | Typecheck, 434 tests and production build; separately, manual browser verification of panel rendering and session-level writes, and manual HTTP checks of the named routes for unauthenticated, cross-origin and authenticated requests |
 
-**A range states whether the plugin installs; it cannot state whether an API
-exists.** The plugin relies on two host seams — the composer's
-`data-composer-overlay` escape hatch and the `inputTriggers` source roster — and
-tests assert both against the installed artifacts. If a seam disappears the
-related feature degrades instead of throwing. Other 0.2.x versions have not been
-run through the gates one by one.
+**A range states whether the plugin installs; it cannot state whether an API exists.** The host seams this plugin depends on — the composer's `data-composer-overlay` escape hatch, the `inputTriggers` source roster, the named-route `auth` policy and `tools.getAll` — have tests against source or installed artifacts. If a seam disappears the related feature degrades instead of throwing. Other 0.3.x versions have not been run through the gates one by one.
+
+**Known limitations**
+
+- Under a PTC root, `tools.getAll()` returns only `run_code`; the public API does not list program bindings or MCP groups. The Tools page shows only `run_code` in PTC sessions, so internal tools and MCP groups cannot be switched there. Saved off stances still block calls at pre-execute and hide the matching `tool:<name>`, `mcp:<server>`, and `mcp:<server>:tools` prompt sections; `run_code` is not passed to `tools.restrict` and cannot be hidden from the model schema, though calls after disabling it are still refused.
+- With MCP on-demand loading (`toolLoading: 'on-demand'`), the `mcp:<server>:tools` catalog section is hidden with the server; tools already loaded into an agent's own scope are not hidden, and calls after disabling them are still refused by the pre-execute check.
+- Agents on a remote execution host do not resolve `workingDirectory.host`, so skill discovery may read only local skills; that mode is unverified.
+- MCP public names are `mcp__<server>__<rawName>`. When one server name is an `__` prefix of another (for example `github` and `github__list`), disabling the shorter name also blocks matching calls from the longer server. The public name alone cannot establish the owner, so this is fail closed.
+- Prompt shadows are registered at reconcile time. In DSH 0.3, any same-scope prompt section registered after that reconcile (including MCP instructions, the on-demand catalog, and tool guidance) overrides the earlier empty shadow until the next reconcile; tool calls are still refused by the pre-execute check.
 
 ## Quick start
 
-Requires **Node.js ^22.19.0 or ≥ 24.0.0** (same as DSH 0.2.x).
+Requires **Node.js ^24.22.3 or ≥ 26.13.1** (same as DSH 0.3.x).
 
 ```bash
-dsh plugin --profile web add github:lifeopsgo/dsh-capability-toggle-plugin#v2.5.0
+dsh plugin --profile web add github:lifeopsgo/dsh-capability-toggle-plugin#v3.0.0
 ```
 
 Restart the existing DSH Web GUI process, then refresh the page. Start it with the command below when it is stopped:
@@ -73,7 +68,7 @@ Open the control beside the ➕ button. The panel opens while an agent runs — 
 
 ```bash
 # Upgrade or downgrade: use any tag listed on the releases page
-dsh plugin --profile web add github:lifeopsgo/dsh-capability-toggle-plugin#v2.5.0
+dsh plugin --profile web add github:lifeopsgo/dsh-capability-toggle-plugin#v3.0.0
 
 # Remove
 dsh plugin --profile web remove dsh-capability-toggle-plugin
@@ -163,11 +158,11 @@ Additional behavior: while the agent runs, the controls that write a stance lock
 
 ## Development
 
-Requires Node.js ^22.19.0 or >= 24.0.0 (same as DSH 0.2.x).
+Requires Node.js ^24.22.3 or >= 26.13.1 (same as DSH 0.3.x).
 
 ```bash
 pnpm install
-pnpm typecheck && pnpm build && pnpm test   # 414 tests
+pnpm typecheck && pnpm build && pnpm test   # 434 tests
 ```
 
 ## Roadmap

@@ -1,6 +1,8 @@
 import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { PERSONA_PREFIX_SECTION, PERSONA_SUFFIX_SECTION } from '@deepseek-ai/dsh-system-prompt'
+import { collectPromptGates } from '../src/host/prompt.ts'
 import { OverrideStore } from '../src/host/store.ts'
 
 const root = (path: string): string => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
@@ -21,7 +23,7 @@ test('the host binds agents immediately from the synchronous legacy fallback', (
   assert.doesNotMatch(index, /agent\/session-start/)
 })
 
-test('the override store persists through the 0.2 config editor seam', () => {
+test('the override store persists through the DSH config editor seam', () => {
   const store = root('src/host/store.ts')
   assert.match(store, /@deepseek-ai\/dsh-config-editor/)
   assert.match(store, /\.configEditor\.edit\(/)
@@ -96,30 +98,45 @@ test('concurrent config-editor writes merge against the latest locked document',
   assert.deepEqual(current().global, { 'tool:bash': 'off', 'tool:pwsh': 'off' })
 })
 
-test('all framework peers target the verified DSH 0.2 release candidates', () => {
+test('all framework peers target the DSH 0.3 generation', () => {
   const pkg = JSON.parse(root('package.json')) as {
     peerDependencies: Record<string, string>
     devDependencies: Record<string, string>
   }
-  // One generation-scoped range for every DSH 0.2 release, prereleases included
-  // (the gate checks with includePrerelease). The upper bound is `<0.3.0-0`, not
-  // `<0.3.0`: with prereleases enabled 0.3.0-rc.1 sorts BELOW 0.3.0, so the plain
-  // form would let the next generation through. Enumerating exact RCs instead
-  // made every DSH prerelease brick the plugin at startup, which is what this
-  // range replaced.
-  const RANGE = '>=0.2.0-0 <0.3.0-0'
+  // One generation-scoped range for every DSH 0.3 release, prereleases included
+  // (the gate checks with includePrerelease). The upper bound is `<0.4.0-0`, not
+  // `<0.4.0`: with prereleases enabled 0.4.0-rc.1 sorts BELOW 0.4.0, so the plain
+  // form would let the next generation through.
+  const RANGE = '>=0.3.0-0 <0.4.0-0'
   for (const [name, range] of Object.entries(pkg.peerDependencies)) {
     if (name.startsWith('@deepseek-ai/dsh-')) assert.equal(range, RANGE, `${name} peer range`)
   }
   for (const [name, version] of Object.entries(pkg.devDependencies)) {
-    if (name.startsWith('@deepseek-ai/dsh-')) assert.equal(version, '0.2.2-rc.3', `${name} dev version`)
+    if (name.startsWith('@deepseek-ai/dsh-')) assert.equal(version, '0.3.0-rc.3', `${name} dev version`)
   }
-  assert.equal(pkg.peerDependencies['@deepseek-ai/cordis'], '^4.0.4')
-  // The dev pin mirrors the real 0.2.2-rc.3 runtime (its framework packages
-  // peer-require cordis ~4.1.0 and schemastery ~3.19.0), so `pnpm peers check`
-  // stays clean here; the cordis PEER range stays ^4.0.4 so it also admits the
-  // 4.0.5 an older 0.2.x runtime ships.
-  assert.equal(pkg.devDependencies['@deepseek-ai/cordis'], '4.1.0')
+  assert.equal(pkg.peerDependencies['@deepseek-ai/cordis'], '^4.2.1')
+  assert.equal(pkg.devDependencies['@deepseek-ai/cordis'], '4.2.1')
+  assert.equal(pkg.peerDependencies['@deepseek-ai/schemastery'], '^3.20.1')
+  assert.equal(pkg.devDependencies['@deepseek-ai/schemastery'], '3.20.1')
+  assert.equal(pkg.peerDependencies.react, '^19.3.1')
+  assert.equal(pkg.peerDependencies['react-dom'], '^19.3.1')
+  assert.equal(pkg.devDependencies.react, '19.3.1')
+  assert.equal(pkg.devDependencies['react-dom'], '19.3.1')
+})
+
+test('the prompt family follows the DSH 0.3 persona sections', async () => {
+  const system = {
+    assemble: async () => ({
+      sections: [{ name: PERSONA_PREFIX_SECTION }, { name: PERSONA_SUFFIX_SECTION }],
+      contexts: [],
+    }),
+  }
+  const ctx = { get: (name: string) => (name === 'systemPrompt' ? system : undefined) }
+  const rows = await collectPromptGates(
+    ctx as unknown as Parameters<typeof collectPromptGates>[0],
+    'scope' as never,
+  )
+  assert.equal(rows.find(row => row.name === 'persona')?.id, 'prompt:section:deployment:persona')
 })
 
 test('the lockfile agrees with package.json so CI frozen installs cannot drift', () => {

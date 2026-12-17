@@ -19,9 +19,9 @@ import {
 } from '../src/host/guards.ts'
 import {
   deniedToolNames, disabledSkillNames, disabledToolGuidanceSections,
-  disabledMcpInstructionSections, attributeCall,
+  disabledMcpInstructionSections, disabledInventoryIds, attributeCall, mcpServersInCall,
 } from '../src/host/inventory.ts'
-import { applyPromptGates, attemptShadow, collectPromptGates } from '../src/host/prompt.ts'
+import { applyPromptGates, attemptShadow, collectPromptGates, collectPromptSurface } from '../src/host/prompt.ts'
 import { applyCallStats } from '../src/host/stats.ts'
 import { applyCapabilityGate, evaluateCapabilityGate } from '../src/host/capability-gate.ts'
 import { APPROVAL_GATE_ID, applyApprovalGate, collectApprovalGate } from '../src/host/approval.ts'
@@ -118,25 +118,37 @@ test('deniedToolNames combines plain + mcp, still skipping skills', () => {
   ])
 })
 
+test('deniedToolNames omits the reserved PTC entry but keeps other denied tools', () => {
+  const withRunCode: readonly CapabilityDescriptor[] = [
+    ...inventory,
+    { id: 'tool:run_code', name: 'run_code', description: '', kind: 'tool' },
+  ]
+  assert.deepEqual(deniedToolNames(withRunCode, new Set(['tool:run_code'])), [])
+  assert.deepEqual(deniedToolNames(withRunCode, new Set(['tool:run_code', 'tool:bash'])), ['bash'])
+})
+
+test('deniedToolNames includes stored tool offs beyond the visible inventory', () => {
+  const denied = deniedToolNames(inventory, new Set(['tool:hidden', 'tool:run_code']))
+  assert.deepEqual(denied, ['hidden'])
+})
+
 test('disabledToolGuidanceSections maps only disabled plain tools to tool:<name>', () => {
   // a disabled plain tool -> its guidance section name
   assert.deepEqual(
-    disabledToolGuidanceSections(inventory, new Set(['tool:bash'])),
+    disabledToolGuidanceSections(new Set(['tool:bash'])),
     ['tool:bash'],
   )
   // skills and mcp groups contribute no guidance section here
   assert.deepEqual(
-    disabledToolGuidanceSections(inventory, new Set(['skill:research', 'mcp:github'])),
+    disabledToolGuidanceSections(new Set(['skill:research', 'mcp:github'])),
     [],
   )
   // combined: only the plain tool qualifies
   assert.deepEqual(
-    disabledToolGuidanceSections(
-      inventory,
-      new Set(['tool:web_search', 'mcp:github', 'skill:draft']),
-    ),
+    disabledToolGuidanceSections(new Set(['tool:web_search', 'mcp:github', 'skill:draft'])),
     ['tool:web_search'],
   )
+  assert.deepEqual(disabledToolGuidanceSections(new Set(['tool:'])), [])
 })
 
 test('disabledSkillNames returns only disabled skill names', () => {
@@ -154,35 +166,78 @@ test('disabledSkillNames returns only disabled skill names', () => {
 //
 // dsh-mcp-client registers every connected server's instructions as a
 // systemPrompt.section named exactly `mcp:<serverName>` (verified against
-// @deepseek-ai/dsh-mcp-client 0.2.0-rc.1, registerServerContext). That name is
-// the SAME string as the plugin's `mcp:<server>` switch id, so a disabled
-// server's instructions block — which otherwise keeps issuing directives like
-// "make kb.recall your first tool call" to a model that can no longer call it —
-// must be shadowable away by the same empty-section mechanism tool guidance
-// uses.
+// @deepseek-ai/dsh-mcp-client 0.3.0-rc.3, registerServerContext), and under
+// on-demand loading registers its tool catalog as `mcp:<serverName>:tools`.
+// The instructions name is the SAME string as the plugin's `mcp:<server>`
+// switch id, so a disabled server's instructions block — which otherwise keeps
+// issuing directives like "make kb.recall your first tool call" to a model that
+// can no longer call it — must be shadowable away by the same empty-section
+// mechanism tool guidance uses; the catalog needs the same shadow.
 
-test('disabledMcpInstructionSections maps a disabled mcp group to its mcp:<server> section', () => {
+test('disabledMcpInstructionSections maps a disabled mcp group to its instruction and on-demand catalog sections', () => {
   assert.deepEqual(
-    disabledMcpInstructionSections(inventory, new Set(['mcp:github'])),
-    ['mcp:github'],
+    disabledMcpInstructionSections(new Set(['mcp:github'])),
+    ['mcp:github', 'mcp:github:tools'],
   )
 })
 
-test('disabledMcpInstructionSections keeps inventory order and skips non-mcp and enabled rows', () => {
-  const twoServers: readonly CapabilityDescriptor[] = [
-    { id: 'mcp:apifox', name: 'apifox', description: '', kind: 'mcp', memberTools: [{ name: 'mcp__apifox__x', description: '' }] },
-    { id: 'mcp:codewiki', name: 'codewiki', description: '', kind: 'mcp', memberTools: [{ name: 'mcp__codewiki__kb_recall', description: '' }] },
-  ]
+test('disabledMcpInstructionSections keeps set order and skips non-mcp and malformed ids', () => {
   assert.deepEqual(
-    disabledMcpInstructionSections(twoServers, new Set(['mcp:codewiki', 'mcp:apifox'])),
-    ['mcp:apifox', 'mcp:codewiki'],
+    disabledMcpInstructionSections(new Set(['mcp:codewiki', 'mcp:apifox'])),
+    ['mcp:codewiki', 'mcp:codewiki:tools', 'mcp:apifox', 'mcp:apifox:tools'],
   )
-  // enabled mcp rows, plain tools, and skills contribute no section
+  // plain tools, skills, and malformed mcp ids contribute no section
   assert.deepEqual(
-    disabledMcpInstructionSections([...twoServers, ...inventory], new Set(['tool:bash', 'skill:research'])),
+    disabledMcpInstructionSections(new Set(['tool:bash', 'skill:research', 'mcp:bad name', 'mcp:foo:tools'])),
     [],
   )
-  assert.deepEqual(disabledMcpInstructionSections(inventory, new Set()), [])
+  assert.deepEqual(disabledMcpInstructionSections(new Set()), [])
+})
+
+test('disabledInventoryIds includes stored tool and MCP offs beyond the visible inventory', () => {
+  const ids = disabledInventoryIds(
+    layered({ 'tool:hidden': 'off' }, { 'mcp:hidden-server': 'off' }, { 'tool:hidden': 'off' }),
+    [],
+  )
+  assert.deepEqual([...ids].sort(), ['mcp:hidden-server', 'tool:hidden'])
+})
+
+test('disabledInventoryIds resolves stored offs through the nearest explicit on', () => {
+  const ids = disabledInventoryIds(
+    layered({ 'tool:hidden': 'on' }, { 'mcp:hidden-server': 'on' },
+      { 'tool:hidden': 'off', 'mcp:hidden-server': 'off' }),
+    [],
+  )
+  assert.deepEqual([...ids], [])
+})
+
+test('disabledInventoryIds deduplicates levels and skips malformed stored ids', () => {
+  const ids = disabledInventoryIds(
+    layered(
+      { 'tool:dup': 'off', 'tool:': 'off', 'mcp:bad name': 'off' },
+      { 'tool:dup': 'off', 'mcp:dup': 'off', 'mcp:foo:tools': 'off' },
+      { 'tool:dup': 'off', 'mcp:dup': 'off', 'skill:research': 'off' },
+    ),
+    [],
+  )
+  assert.deepEqual([...ids].sort(), ['mcp:dup', 'tool:dup'])
+})
+
+test('mcpServersInCall matches every known server prefix of an MCP public name', () => {
+  assert.deepEqual(
+    mcpServersInCall('mcp__github__list__issues', ['github__list', 'github', 'other']),
+    ['github__list', 'github'],
+  )
+  assert.deepEqual(mcpServersInCall('mcp__github__list__issues', []), [])
+  assert.deepEqual(mcpServersInCall('bash', ['github']), [])
+})
+
+test('attributeCall prefers a known server name over the greedy name split', () => {
+  assert.equal(attributeCall('mcp__github__list__issues', {}, ['github']), 'mcp:github')
+  assert.equal(
+    attributeCall('mcp__github__list__issues', {}, ['github', 'github__list']),
+    'mcp:github__list',
+  )
 })
 
 // --- prompt-gate application dispatch ---------------------------------------
@@ -192,27 +247,28 @@ test('disabledMcpInstructionSections keeps inventory order and skips non-mcp and
  * so the dispatch logic (which id -> section vs context vs suppressor) can be
  * asserted without a live harness. Each method returns a distinct disposer.
  */
-function fakeScopedCtx(collide?: { section?: string; context?: string }): {
+function fakeScopedCtx(failOn?: { section?: string; context?: string; runtime?: boolean }): {
   ctx: Parameters<typeof applyPromptGates>[0]
   calls: Array<{ fn: string; name?: string; order?: number; text?: string }>
 } {
   const calls: Array<{ fn: string; name?: string; order?: number; text?: string }> = []
   const system = {
     section(s: { name: string; order: number; text: string }): () => void {
-      if (s.name === collide?.section) {
-        throw new Error(`prompt section "${s.name}" is already registered in this scope`)
+      if (s.name === failOn?.section) {
+        throw new Error(`prompt section "${s.name}" registration rejected`)
       }
       calls.push({ fn: 'section', name: s.name, order: s.order, text: s.text })
       return () => {}
     },
     context(c: { name: string; order: number; text: string }): () => void {
-      if (c.name === collide?.context) {
-        throw new Error(`prompt context "${c.name}" is already registered in this scope`)
+      if (c.name === failOn?.context) {
+        throw new Error(`prompt context "${c.name}" registration rejected`)
       }
       calls.push({ fn: 'context', name: c.name, order: c.order, text: c.text })
       return () => {}
     },
     suppressRuntimeContext(): () => void {
+      if (failOn?.runtime) throw new Error('runtime suppressor registration rejected')
       calls.push({ fn: 'suppress' })
       return () => {}
     },
@@ -222,22 +278,25 @@ function fakeScopedCtx(collide?: { section?: string; context?: string }): {
 }
 
 const promptInventory: readonly CapabilityDescriptor[] = [
-  { id: 'prompt:section:deployment:persona', name: 'persona', description: 'deployment:persona', kind: 'prompt' },
+  { id: 'prompt:section:deployment:persona', name: 'persona', description: 'deployment:persona-prefix, deployment:persona-suffix', kind: 'prompt' },
   { id: 'prompt:context:sandbox:policy', name: 'sandbox', description: 'sandbox:policy', kind: 'prompt' },
   { id: 'prompt:runtime', name: 'runtime', description: '', kind: 'prompt' },
 ]
 
-test('applyPromptGates shadows a disabled section with empty text at its order', () => {
+test('applyPromptGates shadows both DSH 0.3 persona sections with empty text at their orders', () => {
   const { ctx, calls } = fakeScopedCtx()
   const disposers = applyPromptGates(ctx, promptInventory, new Set(['prompt:section:deployment:persona']))
-  assert.equal(disposers.length, 1)
-  assert.deepEqual(calls, [{ fn: 'section', name: 'deployment:persona', order: 0, text: '' }])
+  assert.equal(disposers.length, 2)
+  assert.deepEqual(calls, [
+    { fn: 'section', name: 'deployment:persona-prefix', order: 0, text: '' },
+    { fn: 'section', name: 'deployment:persona-suffix', order: 10200, text: '' },
+  ])
 })
 
 test('applyPromptGates shadows a disabled context with empty text', () => {
   const { ctx, calls } = fakeScopedCtx()
   applyPromptGates(ctx, promptInventory, new Set(['prompt:context:sandbox:policy']))
-  assert.deepEqual(calls, [{ fn: 'context', name: 'sandbox:policy', order: 100, text: '' }])
+  assert.deepEqual(calls, [{ fn: 'context', name: 'sandbox:policy', order: 110, text: '' }])
 })
 
 test('applyPromptGates calls suppressRuntimeContext for the coarse switch', () => {
@@ -260,11 +319,24 @@ test('applyPromptGates applies every disabled gate together', () => {
     promptInventory,
     new Set(['prompt:section:deployment:persona', 'prompt:context:sandbox:policy', 'prompt:runtime']),
   )
-  assert.equal(disposers.length, 3)
-  assert.deepEqual(calls.map(c => c.fn).sort(), ['context', 'section', 'suppress'])
+  assert.equal(disposers.length, 4)
+  assert.deepEqual(calls.map(c => c.fn).sort(), ['context', 'section', 'section', 'suppress'])
 })
 
-// --- shadow-registration collision tolerance (same-layer duplicates) -------
+test('applyPromptGates enforces stored allowlisted prompt offs when no rows were probed', () => {
+  // Assembly failures drop the presence-probed rows. A stored off for a curated
+  // target must still install its enforcement for the scope.
+  const { ctx, calls } = fakeScopedCtx()
+  const disposers = applyPromptGates(
+    ctx,
+    [],
+    new Set(['prompt:section:deployment:persona', 'prompt:context:sandbox:policy', 'prompt:runtime']),
+  )
+  assert.equal(disposers.length, 4)
+  assert.deepEqual(calls.map(c => c.fn).sort(), ['context', 'section', 'section', 'suppress'])
+})
+
+// --- shadow-registration error tolerance -----------------------------------
 
 test('attemptShadow returns the registration disposer on success', () => {
   const reports: Array<[string, string]> = []
@@ -279,7 +351,7 @@ test('attemptShadow returns the registration disposer on success', () => {
 test('attemptShadow reports a failed registration instead of throwing', () => {
   const reports: Array<[string, string]> = []
   const dispose = attemptShadow(
-    () => { throw new Error('prompt section "x" is already registered in this scope') },
+    () => { throw new Error('prompt section "x" registration rejected') },
     (key, message) => reports.push([key, message]),
     'prompt section "x"',
   )
@@ -287,39 +359,52 @@ test('attemptShadow reports a failed registration instead of throwing', () => {
   assert.equal(reports.length, 1)
   assert.match(reports[0][0], /prompt\.shadow/)
   assert.match(reports[0][1], /prompt section "x"/)
-  assert.match(reports[0][1], /already registered/)
+  assert.match(reports[0][1], /registration rejected/)
 })
 
 test('attemptShadow tolerates a missing drift sink', () => {
   const dispose = attemptShadow(
-    () => { throw new Error('prompt section "x" is already registered in this scope') },
+    () => { throw new Error('prompt section "x" registration rejected') },
     undefined,
     'prompt section "x"',
   )
   assert.equal(dispose, undefined)
 })
 
-test('applyPromptGates skips a colliding shadow and still applies every other gate', () => {
-  // dsh-system-prompt throws on a duplicate name within one scope layer. A
-  // per-agent composition (e.g. dsh-tool-subagent's `tool:subagent` guidance)
-  // can already hold the same name in the agent's exact layer, so one colliding
-  // shadow must not abort the loop — the remaining gates and the approval gate
-  // installed after this function must still apply.
+test('applyPromptGates reports a failed runtime suppressor and still applies other gates', () => {
   const reports: Array<[string, string]> = []
-  const { ctx, calls } = fakeScopedCtx({ section: 'deployment:persona' })
+  const { ctx, calls } = fakeScopedCtx({ runtime: true })
   const disposers = applyPromptGates(
     ctx,
     promptInventory,
     new Set(['prompt:section:deployment:persona', 'prompt:context:sandbox:policy', 'prompt:runtime']),
     (key, message) => reports.push([key, message]),
   )
-  assert.equal(disposers.length, 2)
-  assert.deepEqual(calls.map(c => c.fn).sort(), ['context', 'suppress'])
+  assert.equal(disposers.length, 3)
+  assert.deepEqual(calls.map(c => c.fn).sort(), ['context', 'section', 'section'])
   assert.equal(reports.length, 1)
-  assert.match(reports[0][1], /deployment:persona/)
+  assert.match(reports[0][1], /runtime/i)
 })
 
-test('applyPromptGates skips a colliding context shadow and still applies the rest', () => {
+test('applyPromptGates skips a failing shadow and still applies every other gate', () => {
+  // A failing shadow registration must not abort the loop — the remaining
+  // gates and the approval gate installed after this function must still apply.
+  const reports: Array<[string, string]> = []
+  const { ctx, calls } = fakeScopedCtx({ section: 'deployment:persona-prefix' })
+  const disposers = applyPromptGates(
+    ctx,
+    promptInventory,
+    new Set(['prompt:section:deployment:persona', 'prompt:context:sandbox:policy', 'prompt:runtime']),
+    (key, message) => reports.push([key, message]),
+  )
+  assert.equal(disposers.length, 3)
+  assert.deepEqual(calls.map(c => c.fn).sort(), ['context', 'section', 'suppress'])
+  assert.ok(calls.some(c => c.name === 'deployment:persona-suffix'))
+  assert.equal(reports.length, 1)
+  assert.match(reports[0][1], /deployment:persona-prefix/)
+})
+
+test('applyPromptGates skips a failing context shadow and still applies the rest', () => {
   const reports: Array<[string, string]> = []
   const { ctx, calls } = fakeScopedCtx({ context: 'sandbox:policy' })
   const disposers = applyPromptGates(
@@ -328,8 +413,8 @@ test('applyPromptGates skips a colliding context shadow and still applies the re
     new Set(['prompt:section:deployment:persona', 'prompt:context:sandbox:policy', 'prompt:runtime']),
     (key, message) => reports.push([key, message]),
   )
-  assert.equal(disposers.length, 2)
-  assert.deepEqual(calls.map(c => c.fn).sort(), ['section', 'suppress'])
+  assert.equal(disposers.length, 3)
+  assert.deepEqual(calls.map(c => c.fn).sort(), ['section', 'section', 'suppress'])
   assert.equal(reports.length, 1)
   assert.match(reports[0][1], /sandbox:policy/)
 })
@@ -509,12 +594,12 @@ test('every DSH peer range admits the prereleases users actually run', async () 
   // every DSH tuple needs the `>=0.1.N-0` anchor below. v1.1.0's range rejected
   // the 0.1.2/0.1.3 prereleases (fixed in v1.2.1); the same drift recurred when
   // the line moved to 0.1.5, so this list grows with each tuple DSH ships.
-  // Every 0.2 release, including the prereleases the project ships and the ones
+  // Every 0.3 release, including the prereleases the project ships and the ones
   // it has not shipped yet: the range must not need editing per RC.
-  const mustAdmit = ['0.2.0-rc.1', '0.2.1-rc.2', '0.2.1-rc.5', '0.2.2-rc.3', '0.2.2', '0.2.9-rc.1']
-  // The next generation and everything older stay out; 0.3.0-rc.1 is the one a
-  // plain `<0.3.0` upper bound would wrongly admit.
-  const mustReject = ['0.3.0-0', '0.3.0-rc.1', '0.3.0', '0.1.5', '0.1.5-rc.2', '0.0.1-rc.1']
+  const mustAdmit = ['0.3.0-rc.1', '0.3.0-rc.3', '0.3.0', '0.3.9-rc.1']
+  // The next generation and everything older stay out; 0.4.0-rc.1 is the one a
+  // plain `<0.4.0` upper bound would wrongly admit.
+  const mustReject = ['0.4.0-0', '0.4.0-rc.1', '0.4.0', '0.2.2', '0.2.2-rc.3', '0.1.5-rc.2']
   for (const [name, range] of dshPeers) {
     for (const v of mustAdmit) assert.ok(satisfies(v, range, true), `${name}@${v} must satisfy ${range}`)
     for (const v of mustReject) assert.ok(!satisfies(v, range, true), `${name}@${v} must NOT satisfy ${range}`)
@@ -557,7 +642,8 @@ test('the DSH peer ranges are all one string, so widening stays uniform', async 
   // Skills tab. All DSH peers must therefore carry the identical range.
   assert.equal(dshRanges.size, 1, 'every @deepseek-ai/dsh-* peer must share one range')
   // cordis and schemastery are versioned independently and stay out of this.
-  assert.equal(pkg.peerDependencies['@deepseek-ai/cordis'], '^4.0.4')
+  assert.equal(pkg.peerDependencies['@deepseek-ai/cordis'], '^4.2.1')
+  assert.equal(pkg.peerDependencies.react, '^19.3.1')
 })
 
 // --- collectPromptGates probe (H4) ------------------------------------------
@@ -583,7 +669,7 @@ function fakeProbeCtx(
 }
 
 test('collectPromptGates returns [] with no scope', async () => {
-  const rows = await collectPromptGates(fakeProbeCtx(['deployment:persona'], []), undefined)
+  const rows = await collectPromptGates(fakeProbeCtx(['deployment:persona-prefix', 'deployment:persona-suffix'], []), undefined)
   assert.deepEqual(rows, [])
 })
 
@@ -592,10 +678,52 @@ test('collectPromptGates returns [] when systemPrompt is unavailable', async () 
   assert.deepEqual(rows, [])
 })
 
+test('collectPromptSurface reports MCP servers from instruction and catalog sections', async () => {
+  const ctx = {
+    get: (name: string) => (name === 'systemPrompt'
+      ? {
+          assemble: async () => ({
+            sections: [
+              { name: 'mcp:github' },
+              { name: 'mcp:github:tools' },
+              { name: 'mcp:my-server' },
+              { name: 'harness:identity' },
+            ],
+            contexts: [],
+          }),
+        }
+      : undefined),
+  }
+  const surface = await collectPromptSurface(ctx as never, 'scope' as never)
+  assert.deepEqual(surface.mcpServers.sort(), ['github', 'my-server'])
+})
+
+test('collectPromptGates keeps the runtime suppressor when assembly rejects', async () => {
+  const ctx = {
+    get: (name: string) => (name === 'systemPrompt'
+      ? { assemble: async () => { throw new Error('TOOL_REGISTRY_UNAVAILABLE') } }
+      : undefined),
+  }
+  const rows = await collectPromptGates(ctx as never, 'scope-1' as never)
+  assert.deepEqual(rows.map(r => r.id), ['prompt:runtime'])
+})
+
+test('collectPromptSurface reports assembly shape drift and still offers runtime', async () => {
+  const drifts: string[] = []
+  const ctx = {
+    get: (name: string) => (name === 'systemPrompt'
+      ? { assemble: async () => ({ sections: null, contexts: [] }) }
+      : undefined),
+  }
+  const surface = await collectPromptSurface(ctx as never, 'scope-1' as never, key => drifts.push(key))
+  assert.deepEqual(surface.rows.map(r => r.id), ['prompt:runtime'])
+  assert.ok(drifts.includes('prompt.assemble.shape'))
+})
+
 test('collectPromptGates offers only allowlisted names that the assembly actually has', async () => {
   // persona present as a section, sandbox present as a context, approval absent.
   const rows = await collectPromptGates(
-    fakeProbeCtx(['deployment:persona', 'harness:identity'], ['sandbox:policy']),
+    fakeProbeCtx(['deployment:persona-prefix', 'deployment:persona-suffix', 'harness:identity'], ['sandbox:policy']),
     'scope-1' as never,
   )
   const ids = rows.map(r => r.id)
@@ -1546,6 +1674,15 @@ test('evaluateCapabilityGate denies a call to a disabled plain tool', () => {
   assert.match((decision as { reason: string }).reason, /tool:bash/)
 })
 
+test('evaluateCapabilityGate denies a disabled reserved PTC entry', () => {
+  const decision = evaluateCapabilityGate(
+    () => layered({}, {}, { 'tool:run_code': 'off' }),
+    { name: 'run_code', arguments: { code: '1 + 1' } },
+  )
+  assert.equal(decision.action, 'deny')
+  assert.match((decision as { reason: string }).reason, /tool:run_code/)
+})
+
 test('evaluateCapabilityGate denies an MCP member call through its server switch', () => {
   const decision = evaluateCapabilityGate(
     () => layered({}, { 'mcp:github': 'off' }, {}),
@@ -1553,6 +1690,42 @@ test('evaluateCapabilityGate denies an MCP member call through its server switch
   )
   assert.equal(decision.action, 'deny')
   assert.match((decision as { reason: string }).reason, /mcp:github/)
+})
+
+test('evaluateCapabilityGate denies a stored MCP server prefix on a raw __ tool name', () => {
+  const decision = evaluateCapabilityGate(
+    () => layered({}, {}, { 'mcp:github': 'off' }),
+    { name: 'mcp__github__list__issues', arguments: {} },
+  )
+  assert.equal(decision.action, 'deny')
+  assert.match((decision as { reason: string }).reason, /mcp:github/)
+})
+
+test('evaluateCapabilityGate denies a stored shorter server prefix when a longer group is on', () => {
+  const decision = evaluateCapabilityGate(
+    () => layered({}, {}, { 'mcp:github': 'off', 'mcp:github__list': 'on' }),
+    { name: 'mcp__github__list__issues', arguments: {} },
+  )
+  assert.equal(decision.action, 'deny')
+  assert.match((decision as { reason: string }).reason, /mcp:github/)
+})
+
+test('evaluateCapabilityGate denies a disabled shared resource tool even when its target server is on', () => {
+  const decision = evaluateCapabilityGate(
+    () => layered({}, {}, { 'tool:read_mcp_resource': 'off' }),
+    { name: 'read_mcp_resource', arguments: { server: 'github', uri: 'repo://x' } },
+  )
+  assert.equal(decision.action, 'deny')
+  assert.match((decision as { reason: string }).reason, /tool:read_mcp_resource/)
+})
+
+test('evaluateCapabilityGate denies a plain mcp__ tool through its tool switch', () => {
+  const decision = evaluateCapabilityGate(
+    () => layered({}, {}, { 'tool:mcp__not_a_server': 'off' }),
+    { name: 'mcp__not_a_server', arguments: {} },
+  )
+  assert.equal(decision.action, 'deny')
+  assert.match((decision as { reason: string }).reason, /tool:mcp__not_a_server/)
 })
 
 test('evaluateCapabilityGate denies a skill invocation through the skill tool argument', () => {
@@ -1621,6 +1794,8 @@ test('evaluateCapabilityGate reads the store lazily and fails closed on a throwi
   // A hostile `arguments` getter on an attributable call must fail closed.
   const hostileArgs = { name: 'bash', get arguments() { throw new Error('hostile getter') } }
   assert.equal(evaluateCapabilityGate(() => layered(), hostileArgs).action, 'deny')
+  const hostileMcpArgs = { name: 'mcp__github__list__issues', get arguments() { throw new Error('hostile getter') } }
+  assert.equal(evaluateCapabilityGate(() => layered(), hostileMcpArgs).action, 'deny')
   // A store read that throws on an attributable call must fail closed too —
   // the enforcement seam never widens what is allowed.
   assert.equal(
@@ -1729,6 +1904,14 @@ test('applyCallStats credits an MCP member call to its server group', () => {
   const seen: string[] = []
   applyCallStats(f.ctx, id => seen.push(id))
   f.listener!({ name: 'mcp__github__list_repos', arguments: {} }, { isError: false })
+  assert.deepEqual(seen, ['mcp:github'])
+})
+
+test('applyCallStats uses known server names for a raw __ tool name', () => {
+  const f = fakeStatsCtx()
+  const seen: string[] = []
+  applyCallStats(f.ctx, id => seen.push(id), () => ['github'])
+  f.listener!({ name: 'mcp__github__list__issues', arguments: {} }, { isError: false })
   assert.deepEqual(seen, ['mcp:github'])
 })
 
@@ -1908,33 +2091,31 @@ test('the shipped bundle shadows disabled MCP instruction sections in the reconc
   // sweep still enforces the tool deny but keeps feeding the model the
   // disabled server's instructions (the reported leak), so pin the CALL SITE
   // in the artifact a git-tag install actually runs.
-  const start = built.indexOf('disabledToolGuidanceSections(descriptors, disabled)')
+  const start = built.indexOf('disabledToolGuidanceSections(disabled)')
   const end = built.indexOf('systemPrompt.section({', start)
   assert.ok(start !== -1 && end > start, 'the reconcile shadow sweep was not found in the shipped bundle')
   const sweep = built.slice(start, end)
-  assert.ok(sweep.includes('disabledMcpInstructionSections(descriptors, disabled)'),
+  assert.ok(sweep.includes('disabledMcpInstructionSections(disabled)'),
     'the sweep must feed the disabled MCP instruction sections into the same empty-section shadow')
 })
 
-test('the shipped bundle tolerates a colliding shadow in the reconcile sweep', async () => {
+test('the shipped bundle tolerates a failing shadow in the reconcile sweep', async () => {
   const { readFileSync } = await import('node:fs')
   const built = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8')
-  // A same-name section registered through the agent's exact scope layer (a
-  // per-agent composition like dsh-tool-subagent's `tool:subagent` guidance)
-  // makes the shadow registration throw. Without attemptShadow the throw
-  // aborts reconcile and silently skips the prompt gates and the approval
-  // gate installed after the sweep, so pin the tolerance into the artifact.
-  const start = built.indexOf('disabledToolGuidanceSections(descriptors, disabled)')
+  // A failing shadow registration must not abort reconcile and silently skip
+  // the prompt gates and the approval gate installed after the sweep, so pin
+  // the tolerance into the artifact.
+  const start = built.indexOf('disabledToolGuidanceSections(disabled)')
   const end = built.indexOf('applyPromptGates(', start)
   assert.ok(start !== -1 && end > start, 'the reconcile shadow sweep was not found in the shipped bundle')
   const sweep = built.slice(start, end)
   assert.ok(sweep.includes('attemptShadow('),
-    'every shadow registration must go through attemptShadow so a collision reports and skips instead of aborting reconcile')
+    'every shadow registration must go through attemptShadow so a failure reports and skips instead of aborting reconcile')
   assert.ok(sweep.includes('this.onDrift'),
     'the sweep must report skipped shadows through the binding drift sink')
 })
 
-test('dsh-mcp-client names each server instructions section exactly mcp:<server>', async () => {
+test('dsh-mcp-client names its instruction and on-demand catalog sections', async () => {
   const { readFileSync } = await import('node:fs')
   // The whole fix rests on this external contract: the shadow sweep registers
   // empty sections named after the switch id, so a framework rename would
@@ -1948,6 +2129,10 @@ test('dsh-mcp-client names each server instructions section exactly mcp:<server>
   assert.ok(
     dist.includes('name: `mcp:${server}`'),
     'dsh-mcp-client must keep registering the instructions section as `mcp:<server>`; re-verify the shadow naming if this changed',
+  )
+  assert.ok(
+    dist.includes('section: `mcp:${serverName}:tools`'),
+    'dsh-mcp-client must keep registering the on-demand catalog as `mcp:<server>:tools`; re-verify the shadow naming if this changed',
   )
 })
 
@@ -2341,7 +2526,7 @@ test('collectInventory alarms and yields empty when skills.snapshot has no array
   const drifts: string[] = []
   const ctx = fakeCtx(
     new Set(),
-    { schemas: () => [] },
+    { getAll: () => [] },
     { snapshot: () => Promise.resolve({}) }, // no `skills` array
   ).ctx
   const rows = await collectInventory(ctx, undefined, undefined, key => drifts.push(key))
@@ -2349,29 +2534,115 @@ test('collectInventory alarms and yields empty when skills.snapshot has no array
   assert.equal(rows.filter(r => r.kind === 'skill').length, 0)
 })
 
-test('collectInventory alarms and yields empty tools when schemas() is not iterable', async () => {
+test('collectInventory alarms and yields empty tools when getAll() is not iterable', async () => {
   const drifts: string[] = []
   const ctx = fakeCtx(
     new Set(),
-    { schemas: () => ({}) }, // not iterable
+    { getAll: () => ({}) }, // not iterable
     { snapshot: () => Promise.resolve({ skills: [] }) },
   ).ctx
   const rows = await collectInventory(ctx, undefined, undefined, key => drifts.push(key))
-  assert.ok(drifts.includes('tools.schemas.shape'))
+  assert.ok(drifts.includes('tools.getAll.shape'))
   assert.equal(rows.filter(r => r.kind === 'tool' || r.kind === 'mcp').length, 0)
 })
 
-test('collectInventory skips a malformed schema.name entry without throwing', async () => {
+test('collectInventory alarms and yields empty skills when skills.snapshot rejects', async () => {
   const drifts: string[] = []
   const ctx = fakeCtx(
     new Set(),
-    { schemas: () => [{ name: 'ok' }, { name: 123 }, { name: 'web_search' }] },
+    { getAll: () => [{ name: 'bash' }] },
+    { snapshot: () => Promise.reject(new Error('SKILL_PROVIDER_DOWN')) },
+  ).ctx
+  const rows = await collectInventory(ctx, undefined, undefined, key => drifts.push(key))
+  assert.ok(drifts.includes('skills.snapshot.error'))
+  assert.equal(rows.filter(r => r.kind === 'skill').length, 0)
+  assert.ok(rows.some(r => r.kind === 'tool' && r.name === 'bash'))
+})
+
+test('collectInventory alarms and yields empty tools when getAll() throws', async () => {
+  const drifts: string[] = []
+  const ctx = fakeCtx(
+    new Set(),
+    { getAll: () => { throw new Error('TOOL_REGISTRY_UNAVAILABLE') } },
+    { snapshot: () => Promise.resolve({ skills: [] }) },
+  ).ctx
+  const rows = await collectInventory(ctx, undefined, undefined, key => drifts.push(key))
+  assert.ok(drifts.includes('tools.getAll.error'))
+  assert.equal(rows.filter(r => r.kind === 'tool' || r.kind === 'mcp').length, 0)
+})
+
+test('collectInventory groups a raw __ MCP tool under its known server', async () => {
+  const ctx = {
+    get: (name: string) => (name === 'systemPrompt'
+      ? { assemble: async () => ({ sections: [{ name: 'mcp:github' }], contexts: [] }) }
+      : undefined),
+    tools: { getAll: () => [{ name: 'mcp__github__list__issues', description: 'issues' }] },
+    skills: { snapshot: async () => ({ skills: [] }) },
+  }
+  const rows = await collectInventory(ctx as never, 'scope-mcp' as never, undefined, () => {})
+  const groups = rows.filter(r => r.kind === 'mcp')
+  assert.deepEqual(groups.map(r => r.id), ['mcp:github'])
+  assert.deepEqual(groups[0]?.memberTools?.map(t => t.name), ['mcp__github__list__issues'])
+})
+
+test('collectInventory keeps non-tool families when prompt probing and getAll fail together', async () => {
+  const drifts: string[] = []
+  const ctx = {
+    get: (name: string) => {
+      if (name === 'systemPrompt') {
+        return { assemble: async () => { throw new Error('TOOL_REGISTRY_UNAVAILABLE') } }
+      }
+      if (name === 'approval') return {}
+      return undefined
+    },
+    tools: { getAll: () => { throw new Error('TOOL_REGISTRY_UNAVAILABLE') } },
+    skills: { snapshot: async () => ({ skills: [{ name: 'research', description: 'r' }] }) },
+  }
+  const rows = await collectInventory(ctx as never, 'scope' as never, undefined, key => drifts.push(key))
+  assert.ok(rows.some(r => r.kind === 'skill' && r.name === 'research'))
+  assert.ok(rows.some(r => r.kind === 'approval'))
+  assert.ok(rows.some(r => r.kind === 'guard'))
+  assert.ok(drifts.includes('prompt.assemble.error'))
+  assert.ok(drifts.includes('tools.getAll.error'))
+})
+
+test('stored prompt offs still enforce after an assembly failure', async () => {
+  const drifts: string[] = []
+  const ctx = {
+    get: (name: string) => {
+      if (name === 'systemPrompt') {
+        return { assemble: async () => { throw new Error('PROMPT_ASSEMBLY_UNAVAILABLE') } }
+      }
+      if (name === 'approval') return {}
+      return undefined
+    },
+    tools: { getAll: () => [] },
+    skills: { snapshot: async () => ({ skills: [] }) },
+  }
+  const rows = await collectInventory(ctx as never, 'scope' as never, undefined, key => drifts.push(key))
+  const disabled = disabledInventoryIds(layered({}, {}, {
+    'prompt:section:deployment:persona': 'off',
+    'prompt:context:sandbox:policy': 'off',
+    'prompt:runtime': 'off',
+  }), rows)
+  const { ctx: scoped, calls } = fakeScopedCtx()
+  const disposers = applyPromptGates(scoped, rows, disabled)
+  assert.equal(disposers.length, 4)
+  assert.deepEqual(calls.map(c => c.fn).sort(), ['context', 'section', 'section', 'suppress'])
+  assert.ok(drifts.includes('prompt.assemble.error'))
+})
+
+test('collectInventory skips a malformed definition.name entry without throwing', async () => {
+  const drifts: string[] = []
+  const ctx = fakeCtx(
+    new Set(),
+    { getAll: () => [{ name: 'ok' }, { name: 123 }, { name: 'web_search' }] },
     { snapshot: () => Promise.resolve({ skills: [] }) },
   ).ctx
   const rows = await collectInventory(ctx, undefined, undefined, key => drifts.push(key))
   const toolNames = rows.filter(r => r.kind === 'tool').map(r => r.name).sort()
   assert.deepEqual(toolNames, ['ok', 'web_search'])
-  assert.ok(drifts.includes('tools.schemas.name'))
+  assert.ok(drifts.includes('tools.getAll.name'))
 })
 
 test('collectInventory forwards cwd to skills.snapshot so project-level skill roots are discovered', async () => {
@@ -2384,7 +2655,7 @@ test('collectInventory forwards cwd to skills.snapshot so project-level skill ro
   let receivedOptions: unknown
   const ctx = fakeCtx(
     new Set(),
-    { schemas: () => [] },
+    { getAll: () => [] },
     { snapshot: (options: unknown) => { receivedOptions = options; return Promise.resolve({ skills: [] }) } },
   ).ctx
   await collectInventory(ctx, undefined, '/Users/wongtp/Downloads', () => {})
@@ -2395,7 +2666,7 @@ test('collectInventory omits cwd from skills.snapshot when none is given', async
   let receivedOptions: unknown
   const ctx = fakeCtx(
     new Set(),
-    { schemas: () => [] },
+    { getAll: () => [] },
     { snapshot: (options: unknown) => { receivedOptions = options; return Promise.resolve({ skills: [] }) } },
   ).ctx
   await collectInventory(ctx, undefined, undefined, () => {})
@@ -2412,7 +2683,7 @@ test('collectInventory omits cwd from skills.snapshot when cwd is the empty stri
   let receivedOptions: unknown
   const ctx = fakeCtx(
     new Set(),
-    { schemas: () => [] },
+    { getAll: () => [] },
     { snapshot: (options: unknown) => { receivedOptions = options; return Promise.resolve({ skills: [] }) } },
   ).ctx
   await collectInventory(ctx, undefined, '', () => {})
@@ -2424,7 +2695,7 @@ test('collectInventory forwards both scope and cwd to skills.snapshot when both 
   const scopeKey = {} as Parameters<typeof collectInventory>[1]
   const ctx = fakeCtx(
     new Set(),
-    { schemas: () => [] },
+    { getAll: () => [] },
     { snapshot: (options: unknown) => { receivedOptions = options; return Promise.resolve({ skills: [] }) } },
   ).ctx
   await collectInventory(ctx, scopeKey, '/repo', () => {})
@@ -2516,10 +2787,15 @@ test('attributeCall maps a plain tool name to its tool: id', () => {
 })
 
 test('attributeCall maps an mcp__server__member name to the mcp: group id', () => {
-  // The inventory groups members by the MCP_NAME capture, so a member call must
-  // credit the SERVER row, not a tool: row that no switch exists for.
+  // The inventory groups members by their known server name, falling back to
+  // the MCP_NAME capture, so a member call must credit the SERVER row, not a
+  // tool: row that no switch exists for.
   assert.equal(attributeCall('mcp__github__list_repos', {}), 'mcp:github')
   assert.equal(attributeCall('mcp__my-server_1__do', {}), 'mcp:my-server_1')
+})
+
+test('attributeCall without known servers keeps the greedy split for a raw __ name', () => {
+  assert.equal(attributeCall('mcp__github__list__issues', {}), 'mcp:github__list')
 })
 
 test('attributeCall maps a shared resource call to the targeted server row', () => {

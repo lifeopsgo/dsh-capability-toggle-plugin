@@ -6,11 +6,14 @@ import { attributeCall } from './inventory.ts'
 export function applyCallStats(
   scopedCtx: Context,
   onCall: (id: string) => void,
+  readKnownServers?: () => readonly string[],
 ): () => void {
   return scopedCtx.on('tools/result', (exec) => {
     let id: string | undefined
     try {
-      id = typeof exec?.name === 'string' ? attributeCall(exec.name, exec.arguments) : undefined
+      id = typeof exec?.name === 'string'
+        ? attributeCall(exec.name, exec.arguments, readKnownServers?.())
+        : undefined
     } catch {
       return
     }

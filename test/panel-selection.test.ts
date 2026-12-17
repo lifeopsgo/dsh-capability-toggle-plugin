@@ -51,7 +51,7 @@ async function injectedCss(): Promise<string> {
   }
 }
 
-test('the popup opts out of the composer mousedown that cancels selection', { skip: !available && 'needs the React 18 dispatcher' }, async () => {
+test('the popup opts out of the composer mousedown that cancels selection', { skip: !available && 'needs the React 19 dispatcher' }, async () => {
   const mounted = await renderPanel({
     projection: { rows: [], projectKey: '/tmp/proj' },
     disabled: false,
@@ -66,7 +66,7 @@ test('the popup opts out of the composer mousedown that cancels selection', { sk
   assert.equal(panel.props['data-composer-overlay'], '', 'the panel must carry the host escape hatch attribute')
 })
 
-test('the blocking-guard card opts out of the composer mousedown too', { skip: !available && 'needs the React 18 dispatcher' }, async () => {
+test('the blocking-guard card opts out of the composer mousedown too', { skip: !available && 'needs the React 19 dispatcher' }, async () => {
   const card = await renderConfirmationCard({
     guardId: 'guard:dangerous-shell', guardAction: 'ask', reason: 'why', toolName: 'bash',
     detail: 'ls', busy: false, t: (key: string) => key, onAnswer() {},
@@ -217,7 +217,7 @@ test('the installed host still exempts [data-composer-overlay] from its composer
   // upgrade that changed nothing.
   assert.match(
     host,
-    /closest\(\s*[^)]*data-composer-overlay[^)]*\)/,
+    /closest\??\.\(\s*[^)]*data-composer-overlay[^)]*\)/,
     'the popup relies on this host escape hatch; if the host renamed it, the selection fix silently regresses',
   )
 })

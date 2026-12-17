@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { evaluateGuards, guardId } from '../src/host/guards.ts'
 import { ConfirmationCenter, makeGuardConfirmer } from '../src/host/confirm.ts'
-import { resolveAuthForTest } from '../src/host/http.ts'
 
 // Wiring tests for the 1.5.0 confirmation channel. The channel's own behaviour is
 // covered in confirm.test.ts; what was NOT covered is the GLUE that connects the
@@ -102,28 +101,36 @@ test('the reconcile shadow sweep covers MCP instruction sections, not only tool 
     binding.indexOf('if (this.scopeKey !== undefined) {'),
     binding.indexOf('applyPromptGates(this.scopedCtx'),
   )
-  assert.ok(sweep.includes('disabledToolGuidanceSections(descriptors, disabled)'),
+  assert.ok(sweep.includes('disabledToolGuidanceSections(disabled)'),
     'the sweep must keep the tool guidance shadows')
-  assert.ok(sweep.includes('disabledMcpInstructionSections(descriptors, disabled)'),
+  assert.ok(sweep.includes('disabledMcpInstructionSections(disabled)'),
     'the sweep must feed the disabled MCP instruction sections into the same empty-section shadow')
   assert.match(binding, /disabledMcpInstructionSections,/)
 })
 
-test('the reconcile shadow sweep tolerates a colliding registration instead of aborting', () => {
+test('the binding carries known MCP server names from the inventory snapshot into call attribution', () => {
   const binding = src('host/agent-binding.ts')
-  // A same-name section already registered through the agent's exact scope
-  // layer (e.g. dsh-tool-subagent's standing `tool:subagent` guidance
-  // composition) makes one shadow registration throw. The throw used to
-  // abort reconcile and silently skip the prompt gates and the approval gate
-  // installed after the sweep — a partial fail-open — so every registration
-  // must go through the collision-tolerant attemptShadow with the binding's
-  // drift sink.
+  assert.match(binding, /collectInventorySnapshot\(/)
+  assert.match(binding, /this\.lastInventory = descriptors\s*this\.knownMcpServers = mcpServers/)
+  const statsAt = binding.indexOf('this.disposers.push(applyCallStats(this.scopedCtx')
+  assert.ok(statsAt !== -1, 'the call-stats install site was not found')
+  const stats = binding.slice(statsAt, binding.indexOf('}))', statsAt))
+  assert.ok(stats.includes('() => this.knownMcpServers'),
+    'call stats must attribute raw __ MCP tool names with the known server list')
+})
+
+test('the reconcile shadow sweep tolerates a failing registration instead of aborting', () => {
+  const binding = src('host/agent-binding.ts')
+  // A shadow registration failure must not abort reconcile and silently skip
+  // the prompt gates and the approval gate installed after the sweep — a
+  // partial fail-open — so every registration must go through attemptShadow
+  // with the binding's drift sink.
   const sweep = binding.slice(
     binding.indexOf('if (this.scopeKey !== undefined) {'),
     binding.indexOf('applyPromptGates(this.scopedCtx'),
   )
   assert.ok(sweep.includes('attemptShadow('),
-    'every shadow registration must go through attemptShadow so a collision reports and skips')
+    'every shadow registration must go through attemptShadow so a failure reports and skips')
   assert.ok(sweep.includes('this.onDrift'),
     'skipped shadows must be reported through the binding drift sink')
   assert.ok(
@@ -139,13 +146,6 @@ test('the binding installs the guard listener with the confirmer', () => {
     'the confirmer must be derived from the center, not left undefined unconditionally')
 })
 
-test('the auth seam is enforced on every route the plugin owns', () => {
-  const http = src('host/http.ts')
-  const routes = (http.match(/ctx\.webServer\.register\(\{/g) ?? []).length
-  const authUses = (http.match(/auth\(req\)/g) ?? []).length
-  assert.ok(routes >= 5, `expected the five routes, found ${routes}`)
-  assert.ok(authUses >= routes, `every route must apply the seam: ${authUses} uses for ${routes} routes`)
-})
 
 // ---- behaviour, with real objects ----
 
@@ -181,28 +181,4 @@ test('a guard asked on a DIFFERENT session key falls back instead of blocking', 
     toolName: 'bash', args: { command: 'rm -rf /tmp/x' }, hit: hit!, signal: new AbortController().signal,
   }), null, 'a mismatched session key must fall back, not block')
   center.dispose()
-})
-
-test('the auth seam refuses unauthenticated callers and admits trusted ones', () => {
-  const seen: Array<string | undefined> = []
-  const ctx = {
-    get: (name: string) => name === 'connection' ? {
-      trustedHosts: ['127.0.0.1:3080'],
-      requestRejection(req: { headers: { host?: string } }) {
-        seen.push(req.headers.host)
-        return this.trustedHosts.includes(req.headers.host ?? '') ? undefined : 403
-      },
-    } : undefined,
-  }
-  const auth = resolveAuthForTest(ctx as never)
-  assert.equal(auth({ headers: { host: '127.0.0.1:3080' } } as never), undefined)
-  assert.equal(auth({ headers: { host: 'evil.example' } } as never), 403)
-  assert.equal(seen.length, 2, 'the seam must actually be consulted')
-})
-
-test('a missing or broken seam fails closed on every request', () => {
-  for (const connection of [undefined, {}, { requestRejection: 'not a function' }]) {
-    const auth = resolveAuthForTest({ get: () => connection } as never)
-    assert.equal(auth({ headers: { host: '127.0.0.1:3080' } } as never), 503)
-  }
 })

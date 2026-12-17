@@ -17,8 +17,8 @@
  *     takes effect on the next agent step — no restart.
  *   - prompt: disabled plain tools shadow away their `tool:<name>` guidance
  *     section, disabled MCP servers shadow away their `mcp:<server>`
- *     instructions section (dsh-mcp-client registers the server-supplied
- *     instructions block under exactly that name), and the curated prompt-gate
+ *     instructions section and DSH 0.3's `mcp:<server>:tools` on-demand tool
+ *     catalog, and the curated prompt-gate
  *     family shadows sections/contexts or installs the runtime-context
  *     suppressor (see ./prompt.ts).
  *
@@ -41,10 +41,10 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {
   CapabilityDescriptor, CapabilityToggleProjection,
 } from '../shared/types.ts'
-import { buildProjection, disabledIds, isGuardActive } from '../shared/resolve.ts'
+import { buildProjection, isGuardActive } from '../shared/resolve.ts'
 import {
-  collectInventory, type DriftSink, deniedToolNames, disabledSkillNames,
-  disabledToolGuidanceSections, disabledMcpInstructionSections,
+  collectInventorySnapshot, type DriftSink, deniedToolNames, disabledSkillNames,
+  disabledToolGuidanceSections, disabledMcpInstructionSections, disabledInventoryIds,
 } from './inventory.ts'
 import { applyPromptGates, attemptShadow } from './prompt.ts'
 import { applyApprovalGate } from './approval.ts'
@@ -103,7 +103,7 @@ export class AgentBinding {
   /**
    * The last PRISTINE inventory — captured inside reconcile's dispose window,
    * before our own enforcement is re-applied. Serving the UI from this cache is
-   * mandatory: `tools.schemas(scope)` returns only the VISIBLE set (a denied
+   * mandatory: `tools.getAll(scope)` returns only the VISIBLE set (a denied
    * tool vanishes) and `skills.snapshot(scope)` returns the SHADOW's stub
    * description, so a live read while enforcement is applied would drop
    * toggled-off tools from the panel (making them impossible to re-enable) and
@@ -123,6 +123,7 @@ export class AgentBinding {
   private readonly guardHits = new Map<string, number>()
 
   private readonly callHits = new Map<string, number>()
+  private knownMcpServers: readonly string[] = []
 
   /**
    * @param store - the shared override store.
@@ -182,11 +183,11 @@ export class AgentBinding {
   /**
    * Read the agent's PRISTINE inventory — the full set with our own
    * enforcement lifted. Only valid to call while `this.disposers` is empty
-   * (inside reconcile's dispose window); otherwise `tools.schemas` omits denied
+   * (inside reconcile's dispose window); otherwise `tools.getAll` omits denied
    * tools and `skills.snapshot` returns shadow stubs.
    */
-  private async pristineInventory(): Promise<CapabilityDescriptor[]> {
-    return collectInventory(this.scopedCtx, this.scopeKey, this.agent.session.header.cwd, this.onDrift)
+  private async pristineInventory(): Promise<{ descriptors: CapabilityDescriptor[]; mcpServers: string[] }> {
+    return collectInventorySnapshot(this.scopedCtx, this.scopeKey, this.agent.session.header.cwd, this.onDrift)
   }
 
   private sessionChain(): readonly string[] {
@@ -200,8 +201,7 @@ export class AgentBinding {
    * @returns the disabled switch ids.
    */
   disabledSet(descriptors: readonly CapabilityDescriptor[]): Set<string> {
-    const overrides = this.store.layeredChain(this.projectKey, this.sessionChain())
-    return new Set(disabledIds(overrides, descriptors.map(d => d.id)))
+    return disabledInventoryIds(this.store.layeredChain(this.projectKey, this.sessionChain()), descriptors)
   }
 
   /**
@@ -233,9 +233,10 @@ export class AgentBinding {
     this.installCallStats()
     this.installCapabilityGate()
 
-    const descriptors = await this.pristineInventory()
+    const { descriptors, mcpServers } = await this.pristineInventory()
     if (gen !== this.generation) return
     this.lastInventory = descriptors
+    this.knownMcpServers = mcpServers
     const disabled = this.disabledSet(descriptors)
 
     const deny = deniedToolNames(descriptors, disabled)
@@ -262,21 +263,18 @@ export class AgentBinding {
     // section that does not exist simply has its empty shadow render to
     // nothing, which is inert.
     //
-    // GATED ON A REAL SCOPE, and COLLISION-TOLERANT: registration throws when
-    // a same-name section is already registered in the SAME layer. With
-    // scopeKey undefined, scopedCtx is hostCtx — the global layer where the
-    // framework's own sections live — so the sweep is skipped. With a real
-    // agent scope the framework's registrations sit in the global or ancestor
-    // layers and the shadow wins the merge, but a same-name section registered
-    // through this exact agent scope (a per-agent composition like
-    // dsh-tool-subagent's `tool:subagent` guidance) still collides:
-    // attemptShadow then reports the skipped shadow and the sweep continues,
-    // because a cosmetic shadow must never abort the enforcement installed
-    // after it (the prompt gates and the approval lock).
+    // GATED ON A REAL SCOPE, and ERROR-TOLERANT: with scopeKey undefined,
+    // scopedCtx is hostCtx — the global layer where the framework's own
+    // sections live — so the sweep is skipped; an empty global shadow would
+    // affect every agent. In a real agent scope the nearest-scope merge puts
+    // these shadows over the framework's global or ancestor registrations. A
+    // registration error must never abort the enforcement installed after it
+    // (the prompt gates and the approval lock), so each registration goes
+    // through attemptShadow and the sweep continues.
     if (this.scopeKey !== undefined) {
       for (const sectionName of [
-        ...disabledToolGuidanceSections(descriptors, disabled),
-        ...disabledMcpInstructionSections(descriptors, disabled),
+        ...disabledToolGuidanceSections(disabled),
+        ...disabledMcpInstructionSections(disabled),
       ]) {
         const dispose = attemptShadow(
           () => this.scopedCtx.systemPrompt.section({
@@ -339,7 +337,7 @@ export class AgentBinding {
     if (this.scopeKey === undefined) return
     this.disposers.push(applyCallStats(this.scopedCtx, (id) => {
       this.callHits.set(id, (this.callHits.get(id) ?? 0) + 1)
-    }))
+    }, () => this.knownMcpServers))
   }
 
   private installCapabilityGate(): void {

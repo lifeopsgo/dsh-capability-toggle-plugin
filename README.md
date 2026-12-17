@@ -5,7 +5,7 @@
 **在 DSH WebUI 中控制 agent 能力，并在运行时真正强制执行。**
 
 [![platform](https://img.shields.io/badge/platform-DSH%20WebUI-2b7cd3?style=flat-square)](#快速开始)
-![tests](https://img.shields.io/badge/tests-426%20passing-3fb950?style=flat-square)
+![tests](https://img.shields.io/badge/tests-434%20passing-3fb950?style=flat-square)
 [![release](https://img.shields.io/github/v/release/lifeopsgo/dsh-capability-toggle-plugin?style=flat-square)](https://github.com/lifeopsgo/dsh-capability-toggle-plugin/releases)
 [![license](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 
@@ -21,37 +21,42 @@
 
 一个 **DeepSeek Harness（DSH）WebUI** 插件，在输入栏旁增加能力开关。它可以在会话、项目或全局层级控制**技能、MCP 服务器、工具、提示词注入、审批升权和安全守卫**。
 
-停用不是界面上的假过滤：能力会在模型下一步从可见能力面中消失，强行调用也会在执行时被拦截。
+停用不是界面上的假过滤：凡受支持的接缝，能力会在模型下一步从可见能力面中消失；无法隐藏的少数场景，也会在执行时被拦截。
 
 ## 兼容的 DSH 版本
 
-本插件面向 **DSH 0.2 世代**，peer 声明为一条区间：
+本插件面向 **DSH 0.3 世代**，peer 声明为一条区间：
 
 ```
->=0.2.0-0 <0.3.0-0
+>=0.3.0-0 <0.4.0-0
 ```
 
-含义是「0.2 的任意版本，含预发布」。npm 上的 DSH 全部版本都是 prerelease，逐条枚举 rc 的结果就是官方每发一版，插件在启动时被判定不兼容并整包跳过；v2.4.0 起改为按世代声明的区间，0.2 线上的新 rc 不再需要改版本号。
+含义是「0.3 的任意版本，含预发布」。npm 上的 DSH 全部版本都是 prerelease，逐条枚举 rc 的结果就是官方每发一版，插件在启动时被判定不兼容并整包跳过；本版本起按世代声明的区间覆盖整条 0.3 线。
 
-上界刻意写成 `<0.3.0-0` 而不是 `<0.3.0`：DSH 的兼容校验按 `includePrerelease: true` 计算 semver，`0.3.0-rc.1` 排在 `0.3.0` 之下，写 `<0.3.0` 会把它放进来。0.3 世代属于破坏性变更，必须拦住。
+上界刻意写成 `<0.4.0-0` 而不是 `<0.4.0`：DSH 的兼容校验按 `includePrerelease: true` 计算 semver，`0.4.0-rc.1` 排在 `0.4.0` 之下，写 `<0.4.0` 会把它放进来。0.4 世代属于破坏性变更，必须拦住。
 
 **已验证的运行时**
 
 | DSH 版本 | 验证方式 |
 | --- | --- |
-| 0.2.0-rc.1 | v2.0.1 时在该依赖下全量跑绿（380 项） |
-| 0.2.1-rc.2 | v2.1.0 时的同套门禁，含浏览器端实测 |
-| 0.2.1-rc.5 | v2.3.0 时的类型检查、412 项测试与生产构建 |
-| 0.2.2-rc.3 | v2.4.0 时的类型检查、412 项测试、生产构建，并在该运行时里确认宿主配置条目与客户端插槽占用均生效 |
+| 0.3.0-rc.3 | 类型检查、434 项测试与生产构建；另在该运行时手工通过浏览器确认面板渲染与会话级开关写入，并手工用请求确认命名路由的未认证、跨源与已认证处理 |
 
-**区间能表达「能不能装」，表达不了「某个 API 在不在」。** 插件依赖两条宿主接缝——composer 的 `data-composer-overlay` 放行口与 `inputTriggers` 的 source 名单——两者都有测试对已安装产物断言；接缝消失时相关功能退化为不生效，不会让整个插件报错。其余 0.2.x 版本没有再逐版跑过门禁，跑门禁的成本请按上表推算。
+**区间能表达「能不能装」，表达不了「某个 API 在不在」。** 插件依赖的宿主接缝——composer 的 `data-composer-overlay` 放行口、`inputTriggers` 的 source 名单、命名路由的 `auth` 策略与 `tools.getAll`——都有测试对源码或已安装产物断言；接缝消失时相关功能退化为不生效，不会让整个插件报错。其余 0.3.x 版本没有再逐版跑过门禁，跑门禁的成本请按上表推算。
+
+**已知限制**
+
+- PTC 根下 `tools.getAll()` 只返回 `run_code`，公开 API 不列出程序内部的绑定工具，也不列出 MCP 组；工具页在 PTC 会话中只能看到 `run_code`，不能在该会话里切换内部工具或 MCP 组。已保存的停用状态仍会在执行前拦截调用，并隐藏对应的 `tool:<name>`、`mcp:<server>` 与 `mcp:<server>:tools` 提示词段落；`run_code` 不传给 `tools.restrict`，禁用后的调用仍由执行前检查拦截，也不能从模型 schema 中隐藏。
+- MCP 按需加载（`toolLoading: 'on-demand'`）下，目录段落 `mcp:<server>:tools` 会随服务器一起隐藏；已加载到 agent 自身作用域的工具不会被隐藏，禁用后的调用仍由执行前检查拦截。
+- 远程执行主机上的 agent 未接入 `workingDirectory.host`，技能发现可能只读取本地技能；该模式未验证。
+- MCP 公开工具名由 `mcp__<server>__<rawName>` 拼接；当两个服务器名存在 `__` 前缀关系时（如 `github` 与 `github__list`），禁用较短名称会同时拦截较长服务器中前缀匹配的调用。公开名称本身无法判断归属，因此这里按 fail closed 处理。
+- 提示词遮蔽在 reconcile 时注册。DSH 0.3 同作用域后注册的提示词段（含 MCP 说明、按需目录与工具说明）会覆盖先前的空遮蔽，直到下一次 reconcile；工具调用仍由执行前检查拒绝。
 
 ## 快速开始
 
-需要 **Node.js ^22.19.0 或 ≥ 24.0.0**（与 DSH 0.2.x 相同）。
+需要 **Node.js ^24.22.3 或 ≥ 26.13.1**（与 DSH 0.3.x 相同）。
 
 ```bash
-dsh plugin --profile web add github:lifeopsgo/dsh-capability-toggle-plugin#v2.5.0
+dsh plugin --profile web add github:lifeopsgo/dsh-capability-toggle-plugin#v3.0.0
 dsh --profile web web
 ```
 
@@ -62,7 +67,7 @@ dsh --profile web web
 
 ```bash
 # 升级或降级：tag 换成 releases 页面上的任意版本
-dsh plugin --profile web add github:lifeopsgo/dsh-capability-toggle-plugin#v2.5.0
+dsh plugin --profile web add github:lifeopsgo/dsh-capability-toggle-plugin#v3.0.0
 
 # 卸载
 dsh plugin --profile web remove dsh-capability-toggle-plugin
@@ -152,11 +157,11 @@ dsh plugin --profile web remove dsh-capability-toggle-plugin
 
 ## 开发
 
-需要 Node.js ^22.19.0 或 ≥ 24.0.0（与 DSH 0.2.x 相同）。
+需要 Node.js ^24.22.3 或 ≥ 26.13.1（与 DSH 0.3.x 相同）。
 
 ```bash
 pnpm install
-pnpm typecheck && pnpm build && pnpm test   # 414 项测试
+pnpm typecheck && pnpm build && pnpm test   # 434 项测试
 ```
 
 ## 规划

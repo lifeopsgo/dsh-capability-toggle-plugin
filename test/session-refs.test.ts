@@ -107,7 +107,7 @@ test('a missing service or a foreign source is ignored', async () => {
   dispose()
 })
 
-test('the drawer carries a switch for the kill switch', { skip: !available && 'needs the React 18 dispatcher' }, async () => {
+test('the drawer carries a switch for the kill switch', { skip: !available && 'needs the React 19 dispatcher' }, async () => {
   const changes: { disableSessionRefs?: boolean }[] = []
   const props = {
     projection: { rows: [], projectKey: '/tmp/proj' },

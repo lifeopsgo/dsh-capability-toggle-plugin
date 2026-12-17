@@ -394,7 +394,7 @@ function cardProps(overrides: Partial<Record<string, unknown>> = {}) {
   }
 }
 
-test('the card renders the FULL command text in a detail block', { skip: !renderAvailable && 'needs the React 18 dispatcher' }, async () => {
+test('the card renders the FULL command text in a detail block', { skip: !renderAvailable && 'needs the React 19 dispatcher' }, async () => {
   const card = await renderConfirmationCard(cardProps())
   const detail = card.find('dshct-confirm-detail')
   assert.ok(detail, 'the card must render a detail block')
@@ -403,7 +403,7 @@ test('the card renders the FULL command text in a detail block', { skip: !render
   assert.equal(detail.props.children, 'rm -rf /tmp/x')
 })
 
-test('the card labels the guard by its bare name, not the guard: id', { skip: !renderAvailable && 'needs the React 18 dispatcher' }, async () => {
+test('the card labels the guard by its bare name, not the guard: id', { skip: !renderAvailable && 'needs the React 19 dispatcher' }, async () => {
   const card = await renderConfirmationCard(cardProps())
   const body = card.find('dshct-confirm-body')
   assert.ok(body, 'the card must render a body line')
@@ -417,7 +417,7 @@ test('the card labels the guard by its bare name, not the guard: id', { skip: !r
   )
 })
 
-test('clicking Allow answers allow; clicking Deny answers deny', { skip: !renderAvailable && 'needs the React 18 dispatcher' }, async () => {
+test('clicking Allow answers allow; clicking Deny answers deny', { skip: !renderAvailable && 'needs the React 19 dispatcher' }, async () => {
   const answers: Array<'allow' | 'deny'> = []
   const card = await renderConfirmationCard(cardProps({ onAnswer: (d: 'allow' | 'deny') => { answers.push(d) } }))
   const btns = card.findAll('dshct-confirm-btn')
@@ -430,7 +430,7 @@ test('clicking Allow answers allow; clicking Deny answers deny', { skip: !render
   assert.deepEqual(answers, ['deny', 'allow'], 'each button must answer its own decision')
 })
 
-test('while busy, both answer buttons are locked against double-submit', { skip: !renderAvailable && 'needs the React 18 dispatcher' }, async () => {
+test('while busy, both answer buttons are locked against double-submit', { skip: !renderAvailable && 'needs the React 19 dispatcher' }, async () => {
   const card = await renderConfirmationCard(cardProps({ busy: true }))
   for (const btn of card.findAll('dshct-confirm-btn')) {
     assert.equal(btn.props.disabled, true, 'a busy card must disable its buttons')
@@ -442,7 +442,7 @@ test('while busy, both answer buttons are locked against double-submit', { skip:
   assert.ok(waiting, 'a busy card must show the waiting hint')
 })
 
-test('a deny-action guard carries the deny styling hook on the card', { skip: !renderAvailable && 'needs the React 18 dispatcher' }, async () => {
+test('a deny-action guard carries the deny styling hook on the card', { skip: !renderAvailable && 'needs the React 19 dispatcher' }, async () => {
   const card = await renderConfirmationCard(cardProps({ guardAction: 'deny', guardId: 'guard:readonly' }))
   const root = card.find('dshct-confirm')
   assert.ok(root, 'the card root must render')
@@ -596,26 +596,6 @@ test('confirm detail preserves a dangerous suffix beyond any length bound', () =
   }
 })
 
-test('the auth seam is called with its service as receiver (cordis proxy contract)', async () => {
-  // The cordis service proxy only substitutes the real receiver when the proxy
-  // itself is passed as `this`; a detached call throws inside the service and
-  // the fail-closed catch turns EVERY request into a 503 — including
-  // authenticated same-origin ones — which silently killed the whole channel.
-  // Reproduced against the real cordis Context: detached -> TypeError.
-  const { Context } = await import('@deepseek-ai/cordis')
-  const ctx = new Context()
-  class FakeConnection {
-    trustedHosts = ['127.0.0.1:3080']
-    requestRejection(req: { headers: { host: string } }): number | undefined {
-      return this.trustedHosts.includes(req.headers.host) ? undefined : 403
-    }
-  }
-  ctx.provide('connection', new FakeConnection() as never)
-  const { resolveAuthForTest } = await import('../src/host/http.ts')
-  const auth = resolveAuthForTest(ctx as never)
-  assert.equal(auth({ headers: { host: '127.0.0.1:3080' } } as never), undefined)
-  assert.equal(auth({ headers: { host: 'evil.example' } } as never), 403)
-})
 
 test('guard regexes cannot be driven into catastrophic backtracking', () => {
   // Measured before the fix: `rm` + 64k spaces took ~3.4s (quadratic), and the

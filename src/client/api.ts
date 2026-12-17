@@ -10,8 +10,8 @@
 import type { CapabilityToggleProjection } from '../shared/types.ts'
 import type { ConfirmCard, ConfirmPush, ConfirmResponse, SetManyRequest, SetRequest, StateResponse } from './types.ts'
 
-/** URL prefix the Host claims (mirrors host/http.ts ROUTE_PREFIX). */
-const API = '/api/plugin/capability-toggle'
+/** URL prefix the Host claims, relative so a mount under `<base href>` resolves (mirrors host/http.ts ROUTE_PREFIX). */
+const API = './api/plugin/capability-toggle'
 
 /** Fetch one session's projection; null on any transport or Host error. */
 export async function fetchState(session: string): Promise<CapabilityToggleProjection | null> {

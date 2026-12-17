@@ -6,8 +6,9 @@
  * surface is a CURATED ALLOWLIST. The `dsh-system-prompt` registry exposes many
  * sections/contexts, but only a few are SAFE to gate per scope:
  *
- *   - `deployment:persona`   — the order-0 persona; empty text is a documented
- *                              first-class state, so shadowing it is safe.
+ *   - `deployment:persona-prefix` / `deployment:persona-suffix` — the
+ *                              deployment persona; empty text is a documented
+ *                              first-class state, so shadowing them is safe.
  *   - `sandbox:policy`       — runtime-context telling the model the sandbox
  *   - `approval:policy`        mode / approval policy. Gating only changes what
  *                              the model is TOLD, never what is ENFORCED (the
@@ -49,7 +50,7 @@ const CONTEXT_PREFIX = 'prompt:context:'
 /**
  * The single coarse runtime-context suppressor switch id. Unlike the other
  * prompt ids (`prompt:section:<name>` / `prompt:context:<name>`, 3 segments,
- * each targeting one named registry entry), this is an intentionally bare
+ * each targeting one or more registry entries), this is an intentionally bare
  * 2-segment singleton: it shadows no specific name, it toggles the all-or-
  * nothing `suppressRuntimeContext()` seam, so there is no `<name>` to carry.
  */
@@ -60,10 +61,10 @@ export const RUNTIME_SUPPRESS_ID = 'prompt:runtime'
  * i18n key suffix the UI uses for this row's label/description.
  */
 interface PromptGateSpec {
-  /** The registry name this gates (`deployment:persona`, `sandbox:policy`, …). */
-  readonly registryName: string
-  /** The prompt order to register the empty shadow at (matches the original). */
-  readonly order: number
+  /** The stable switch id suffix after the family prefix. */
+  readonly id: string
+  /** The registry entries this switch shadows, with their framework orders. */
+  readonly targets: readonly (readonly [string, number])[]
   /** i18n suffix: the UI reads `prompt.<key>.name` / `prompt.<key>.desc`. */
   readonly key: string
 }
@@ -74,7 +75,7 @@ interface PromptGateSpec {
  * but keeps the intent legible).
  */
 const SECTION_GATES: readonly PromptGateSpec[] = [
-  { registryName: 'deployment:persona', order: 0, key: 'persona' },
+  { id: 'deployment:persona', targets: [['deployment:persona-prefix', 0], ['deployment:persona-suffix', 10200]], key: 'persona' },
 ]
 
 /**
@@ -82,8 +83,8 @@ const SECTION_GATES: readonly PromptGateSpec[] = [
  * only change what the model is told; the sandbox/approval services still run.
  */
 const CONTEXT_GATES: readonly PromptGateSpec[] = [
-  { registryName: 'sandbox:policy', order: 100, key: 'sandbox' },
-  { registryName: 'approval:policy', order: 200, key: 'approval' },
+  { id: 'sandbox:policy', targets: [['sandbox:policy', 110]], key: 'sandbox' },
+  { id: 'approval:policy', targets: [['approval:policy', 115]], key: 'approval' },
 ]
 
 /** Build the `prompt:section:<name>` switch id. */
@@ -101,9 +102,9 @@ function contextId(registryName: string): string {
  *
  * Probes the live assembly for this scope and keeps only allowlisted names that
  * are present, plus the always-available coarse runtime suppressor. Pure read:
- * `assemble` registers nothing. Returns `[]` when there is no scope (a global
- * shadow would collide with the framework's own same-name registration) or when
- * `systemPrompt` is unavailable.
+ * `assemble` registers nothing. Returns `[]` when there is no scope: prompt
+ * switches are per-agent, and an empty global shadow would affect every agent.
+ * Returns `[]` when `systemPrompt` is unavailable.
  *
  * @param ctx - a context that can read `systemPrompt` (the scoped ctx).
  * @param scope - the agent scope key; undefined disables prompt gating.
@@ -113,36 +114,67 @@ export async function collectPromptGates(
   ctx: Context,
   scope: ScopeKey | undefined,
 ): Promise<CapabilityDescriptor[]> {
-  if (scope === undefined) return []
-  const system = ctx.get('systemPrompt')
-  if (system === undefined) return []
+  return (await collectPromptSurface(ctx, scope)).rows
+}
 
-  const assembly = await system.assemble({ scope })
-  const sectionNames = new Set(assembly.sections.map(s => s.name))
-  const contextNames = new Set(assembly.contexts.map(c => c.name))
+export async function collectPromptSurface(
+  ctx: Context,
+  scope: ScopeKey | undefined,
+  onDrift?: DriftSink,
+): Promise<{ rows: CapabilityDescriptor[]; mcpServers: string[] }> {
+  if (scope === undefined) return { rows: [], mcpServers: [] }
+  const system = ctx.get('systemPrompt')
+  if (system === undefined) return { rows: [], mcpServers: [] }
+
+  const runtimeRow: CapabilityDescriptor = { id: RUNTIME_SUPPRESS_ID, name: 'runtime', description: '', kind: 'prompt' }
+  let assembly: Awaited<ReturnType<typeof system.assemble>>
+  try {
+    assembly = await system.assemble({ scope })
+  } catch (error) {
+    onDrift?.('prompt.assemble.error', 'capability-toggle: systemPrompt.assemble() failed '
+      + `(${error instanceof Error ? error.message : String(error)}); the prompt family will offer only the runtime suppressor.`)
+    return { rows: [runtimeRow], mcpServers: [] }
+  }
+  const sectionNames = new Set<string>()
+  const contextNames = new Set<string>()
+  try {
+    const sections = assembly?.sections
+    const contexts = assembly?.contexts
+    if (!Array.isArray(sections) || !Array.isArray(contexts)) throw new Error('sections or contexts is not an array')
+    for (const section of sections) sectionNames.add(section.name)
+    for (const context of contexts) contextNames.add(context.name)
+  } catch (error) {
+    onDrift?.('prompt.assemble.shape', 'capability-toggle: systemPrompt.assemble() returned a malformed surface '
+      + `(${error instanceof Error ? error.message : String(error)}); the prompt family will offer only the runtime suppressor.`)
+    return { rows: [runtimeRow], mcpServers: [] }
+  }
 
   const rows: CapabilityDescriptor[] = []
   for (const gate of SECTION_GATES) {
-    if (sectionNames.has(gate.registryName)) {
-      rows.push({ id: sectionId(gate.registryName), name: gate.key, description: gate.registryName, kind: 'prompt' })
+    if (gate.targets.some(([name]) => sectionNames.has(name))) {
+      rows.push({ id: sectionId(gate.id), name: gate.key, description: gate.targets.map(([name]) => name).join(', '), kind: 'prompt' })
     }
   }
   for (const gate of CONTEXT_GATES) {
-    if (contextNames.has(gate.registryName)) {
-      rows.push({ id: contextId(gate.registryName), name: gate.key, description: gate.registryName, kind: 'prompt' })
+    if (gate.targets.some(([name]) => contextNames.has(name))) {
+      rows.push({ id: contextId(gate.id), name: gate.key, description: gate.targets.map(([name]) => name).join(', '), kind: 'prompt' })
     }
   }
   // The coarse runtime suppressor is always offered when there is a scope: it
   // needs no pre-existing registration to shadow, it simply adds a suppressor.
-  rows.push({ id: RUNTIME_SUPPRESS_ID, name: 'runtime', description: '', kind: 'prompt' })
-  return rows
+  rows.push(runtimeRow)
+
+  const mcpServers = new Set<string>()
+  for (const name of sectionNames) {
+    const match = /^mcp:([A-Za-z0-9_-]{1,32})(?::tools)?$/.exec(name)
+    if (match !== null) mcpServers.add(match[1] as string)
+  }
+  return { rows, mcpServers: [...mcpServers] }
 }
 
 /**
- * Try one best-effort shadow registration. `dsh-system-prompt` throws when a
- * same-name section or context is already registered in this exact scope layer
- * (a per-agent composition can hold the name first, e.g. dsh-tool-subagent's
- * `tool:subagent` guidance). A cosmetic shadow must never abort the rest of
+ * Try one best-effort shadow registration. Registration can throw for reasons
+ * outside the plugin's control; a cosmetic shadow must never abort the rest of
  * reconcile — the gates installed after the sweep would be silently skipped —
  * so report the skipped shadow through the drift sink and return undefined.
  *
@@ -172,12 +204,11 @@ export function attemptShadow(
  * register the matching empty shadow (section/context) or the runtime
  * suppressor. Each returns a Cordis disposer, collected by the caller.
  *
- * MUST be called on a SCOPED context (never the host root): a same-name section
- * or context in the global layer collides with the framework's own registration
- * and throws. The caller gates on `scope !== undefined` before invoking.
+ * MUST be called on a SCOPED context (never the host root): prompt switches are
+ * per-agent, and an empty global shadow would affect every agent. The caller
+ * gates on `scope !== undefined` before invoking.
  *
- * COLLISION-TOLERANT: a same-name entry already registered in this exact scope
- * layer makes one registration throw; the collision is reported through
+ * ERROR-TOLERANT: registration can throw; a failure is reported through
  * `onDrift` and skipped so the remaining gates still apply.
  *
  * @param scopedCtx - the agent's scoped context.
@@ -196,34 +227,54 @@ export function applyPromptGates(
   const system = scopedCtx.get('systemPrompt')
   if (system === undefined) return disposers
 
+  const applied = new Set<string>()
+  const applyGate = (gateId: string): void => {
+    if (applied.has(gateId)) return
+    applied.add(gateId)
+    if (gateId === RUNTIME_SUPPRESS_ID) {
+      const dispose = attemptShadow(
+        () => system.suppressRuntimeContext(),
+        onDrift,
+        'runtime-context suppressor',
+      )
+      if (dispose !== undefined) disposers.push(dispose)
+      return
+    }
+    if (gateId.startsWith(SECTION_PREFIX)) {
+      const id = gateId.slice(SECTION_PREFIX.length)
+      const spec = SECTION_GATES.find(g => g.id === id)
+      for (const [registryName, order] of spec?.targets ?? [[id, 0] as const]) {
+        const dispose = attemptShadow(
+          () => system.section({ name: registryName, order, text: '' }),
+          onDrift,
+          `prompt section "${registryName}"`,
+        )
+        if (dispose !== undefined) disposers.push(dispose)
+      }
+      return
+    }
+    if (gateId.startsWith(CONTEXT_PREFIX)) {
+      const id = gateId.slice(CONTEXT_PREFIX.length)
+      const spec = CONTEXT_GATES.find(g => g.id === id)
+      for (const [registryName, order] of spec?.targets ?? [[id, 100] as const]) {
+        const dispose = attemptShadow(
+          () => system.context({ name: registryName, order, text: '' }),
+          onDrift,
+          `prompt context "${registryName}"`,
+        )
+        if (dispose !== undefined) disposers.push(dispose)
+      }
+    }
+  }
   for (const d of descriptors) {
     if (d.kind !== 'prompt' || !disabledIds.has(d.id)) continue
-
-    if (d.id === RUNTIME_SUPPRESS_ID) {
-      disposers.push(system.suppressRuntimeContext())
-      continue
-    }
-    if (d.id.startsWith(SECTION_PREFIX)) {
-      const registryName = d.id.slice(SECTION_PREFIX.length)
-      const spec = SECTION_GATES.find(g => g.registryName === registryName)
-      const dispose = attemptShadow(
-        () => system.section({ name: registryName, order: spec?.order ?? 0, text: '' }),
-        onDrift,
-        `prompt section "${registryName}"`,
-      )
-      if (dispose !== undefined) disposers.push(dispose)
-      continue
-    }
-    if (d.id.startsWith(CONTEXT_PREFIX)) {
-      const registryName = d.id.slice(CONTEXT_PREFIX.length)
-      const spec = CONTEXT_GATES.find(g => g.registryName === registryName)
-      const dispose = attemptShadow(
-        () => system.context({ name: registryName, order: spec?.order ?? 100, text: '' }),
-        onDrift,
-        `prompt context "${registryName}"`,
-      )
-      if (dispose !== undefined) disposers.push(dispose)
-    }
+    applyGate(d.id)
+  }
+  for (const id of disabledIds) {
+    if (applied.has(id)) continue
+    if (id === RUNTIME_SUPPRESS_ID
+      || SECTION_GATES.some(g => sectionId(g.id) === id)
+      || CONTEXT_GATES.some(g => contextId(g.id) === id)) applyGate(id)
   }
   return disposers
 }

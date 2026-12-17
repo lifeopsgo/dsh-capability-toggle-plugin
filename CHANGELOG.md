@@ -4,6 +4,83 @@ All notable changes to this project are documented here.
 
 The project follows [Semantic Versioning](https://semver.org/).
 
+## [3.0.0] - 2026-12-17
+
+### Changed
+
+- **The plugin now targets DSH 0.3.** All `@deepseek-ai/dsh-*` peers are
+  `>=0.3.0-0 <0.4.0-0`, dev dependency pins follow `0.3.0-rc.3`, and the
+  runtime requirements match that generation: Node `^24.22.3 || >=26.13.1`,
+  Cordis 4.2.1, schemastery 3.20.1 and React 19.3.1. DSH 0.2 is no longer
+  accepted.
+
+- **Tool inventory uses `ctx.tools.getAll`.** DSH 0.3 removed `tools.schemas`.
+  A missing or conflicting tool root makes `getAll` throw; the inventory now
+  reports that through the drift sink and leaves the other capability families
+  installed instead of aborting reconcile. A failing `skills.snapshot` and a
+  malformed `systemPrompt.assemble` result are contained the same way.
+
+- **The five HTTP routes rely on the host's named-route authentication.**
+  DSH 0.3 removed `connection.requestRejection`. Routes declare
+  `auth: 'required'`, the plugin drops its `connection` injection, and the SSE
+  handler keeps its same-origin check.
+
+- **The prompt switch now targets the persona sections the runtime
+  registers.** DSH 0.2.2-rc.3 and 0.3.0-rc.3 register
+  `deployment:persona-prefix` and `deployment:persona-suffix`; neither
+  registers `deployment:persona`. The existing
+  `prompt:section:deployment:persona` switch now applies to both real
+  sections, so saved stances keep working. Sandbox and approval context
+  shadows use the framework orders 110 and 115.
+
+- **MCP on-demand tool catalogs are hidden with their server.** A disabled
+  `mcp:<server>` group now also shadows the `mcp:<server>:tools` section the
+  DSH 0.3 on-demand loader registers.
+
+- **The MCP execution gate no longer trusts a greedy name split.** A raw tool
+  name containing `__` could make the previous split assign an
+  `mcp__<server>__<rawName>` tool to a different server. MCP inventory groups
+  and call counts use the server names the runtime exposes when available, with
+  the `mcp__<server>__` grammar as the fallback; the execution gate checks
+  every stored `mcp:<server>` off prefix plus the call's own `tool:<name>`
+  switch, including shared `read_mcp_resource` calls. Stored `mcp:<server>`
+  offs still cover servers the visible tool root does not list.
+  Because one server name can be an `__` prefix of another, any matching stored
+  off keeps the shorter name effective and denies the call (fail closed).
+
+- **Prompt shadows follow stored off ids beyond the visible inventory.**
+  A PTC root lists only `run_code`; stored `tool:<name>` and `mcp:<server>`
+  stances still shadow their guidance and instruction sections there,
+  including the MCP on-demand catalog. The execution gate still refuses
+  those calls.
+
+- **Prompt enforcement survives a broken assembly probe.** A failed or
+  malformed `systemPrompt.assemble()` result still offers the runtime
+  suppressor and keeps stored allowlisted prompt offs applied; only the
+  presence-probed rows disappear until the probe recovers.
+
+- **The reserved PTC program entry is never passed to `tools.restrict`.**
+  DSH 0.3 rejects `run_code` in a restrict filter. Disabled PTC calls remain
+  blocked by the capability gate; the tools page limitation is documented in
+  both READMEs.
+
+- **The client resolves its API root relative to the page** instead of naming
+  the origin at startup, and the client types and test harness use React 19.
+
+### Development
+
+- The suite has 434 tests. Contracts now pin the DSH 0.3 peer and dev versions,
+  the `tools.getAll` drift keys, the five required-auth routes, the persona
+  section names imported from the installed `@deepseek-ai/dsh-system-prompt`,
+  the installed `@deepseek-ai/dsh-mcp-client` instruction and on-demand catalog
+  section names, and the PTC, MCP and stored-off prompt-shadow handling. The
+  failure-path tests cover `tools.getAll`, `systemPrompt.assemble` and
+  `skills.snapshot` failures, shared-resource and tool-level gates, stored tool
+  restrictions, and stored prompt offs applied through the disabled set after
+  an assembly failure. The README runtime row records manual browser and request
+  checks under
+  0.3.0-rc.3.
+
 ## [2.5.0] - 2026-11-20
 
 ### Changed
